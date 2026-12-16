@@ -1,0 +1,558 @@
+import React, { useState } from "react";
+import {
+  Heart,
+  LayoutGrid,
+  List,
+  SlidersHorizontal,
+  Check,
+  Plus,
+  Search,
+} from "lucide-react";
+import {
+  Fields,
+  filters,
+  fields,
+  columns,
+  download,
+  Empty,
+  Thumb,
+  money,
+  total,
+  stage,
+  labels,
+  states,
+  date,
+  fileData,
+} from "./ui";
+export function Importer({ s, mut, call }: any) {
+  const [csv, set] = useState(""),
+    [rows, show] = useState<any[]>([]);
+  return (
+    <>
+      <section>
+        <h3>Importar ofertas</h3>
+        <button onClick={() => download("modelo.csv", columns + "\r\n")}>
+          Baixar modelo CSV
+        </button>
+        <p>
+          Até 500 linhas em UTF-8. Valores em reais e datas no formato
+          AAAA-MM-DDTHH:mm.
+        </p>
+        <input
+          type="file"
+          accept=".csv"
+          onChange={async (e) => {
+            show([]);
+            set("");
+            const csv = await e.target.files![0].text();
+            const res = await call("csv", { csv });
+            set(csv);
+            show(res);
+          }}
+        />
+        {rows.map((x) => (
+          <p key={x.linha}>
+            {x.linha} · {x.nome} — {x.status}
+          </p>
+        ))}
+        {csv && (
+          <button
+            className="primary"
+            onClick={async () => {
+              show(await mut("csv", { csv, confirm: true }));
+              set("");
+            }}
+          >
+            Confirmar importação dos válidos
+          </button>
+        )}
+      </section>
+      <section>
+        <h3>Importações anteriores</h3>
+        {s.import_batches.map((x: any) => (
+          <details key={x.id}>
+            <summary>
+              {date(x.created)} · {x.data.total} registros
+            </summary>
+            {x.data.linhas.map((r: any) => (
+              <p key={r.linha}>
+                {r.nome} · {r.status}
+              </p>
+            ))}
+          </details>
+        ))}
+      </section>
+    </>
+  );
+}
+
+import { situation, pendingByRule, watching } from "./ui";
+export function ProductForm({ p, mut, marketing, onDone }: any) {
+  const [d, set] = useState<any>(
+    Object.fromEntries(
+      Object.keys(fields).map((k) => [
+        k,
+        p?.[k] ?? (Array.isArray(fields[k]?.[1]) ? fields[k][1][0] : ""),
+      ]),
+    ),
+  );
+  const primary = [
+    "marketplace",
+    "nome",
+    "preco",
+    "original",
+    "disponibilidade",
+    "validade",
+  ];
+  const schema = (keys: string[]) =>
+    Object.fromEntries(keys.map((k) => [k, fields[k]]));
+  const save = async () => {
+    const data = { ...d };
+    const id = await mut(marketing ? "manual" : "save", {
+      id: p?.id,
+      data,
+      revision: p?.revision,
+    });
+    onDone(id);
+  };
+  return (
+    <div className="stack">
+      <Fields
+        schema={schema(
+          primary.filter((k) => !p?.marketplace || k !== "marketplace"),
+        )}
+        d={d}
+        set={set}
+      />
+      <details>
+        <summary>Foto e informações adicionais</summary>
+        <label>
+          Enviar imagem
+          <input
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            onChange={async (e) =>
+              set({ ...d, imagem: await fileData(e.target.files![0]) })
+            }
+          />
+        </label>
+        {d.imagem && <Thumb p={d} />}
+        <Fields
+          schema={schema(
+            Object.keys(fields).filter(
+              (k) =>
+                !primary.includes(k) &&
+                !(marketing && ["afiliado", "conta"].includes(k)) &&
+                !(k === "imagem" && d.imagem?.startsWith("data:")),
+            ),
+          )}
+          d={d}
+          set={set}
+        />
+      </details>
+      {p?.id && (
+        <small>Alterar o cadastro exige revisar o texto e a arte.</small>
+      )}
+      <button className="primary" onClick={save}>
+        {marketing ? "Confirmar informações" : "Salvar oferta"}
+      </button>
+    </div>
+  );
+}
+export function ProductSummary({ p }: any) {
+  return (
+    <div className="summary">
+      <Thumb p={p} />
+      <div>
+        <small>
+          {p.marketplace}
+          {p.categoria && " · " + p.categoria}
+        </small>
+        <h3>{p.nome}</h3>
+        <div className="row">
+          <strong>{money(p.preco)}</strong>
+          {p.original && <del>{money(p.original)}</del>}
+          {!!p.desconto && <em>−{p.desconto}%</em>}
+        </div>
+        <small>
+          {p.nota != null && "★ " + p.nota + " · "}
+          {p.vendas != null && p.vendas + " vendas · "}
+          {p.disponibilidade}
+        </small>
+        <small>
+          {date(p.updated)} · {p.origem}
+        </small>
+      </div>
+    </div>
+  );
+}
+export function ProductHistory({ p, s }: any) {
+  const prices = s.product_prices
+    .filter((x: any) => x.product === p.id)
+    .reverse();
+  return (
+    <details>
+      <summary>Preço, decisões e links</summary>
+      {prices.map((x: any) => (
+        <p key={x.id}>
+          <small>
+            {date(x.created)} · {x.data.origem} ·{" "}
+            {x.data.alterações?.join(", ")}
+          </small>
+          <progress
+            value={x.data.preco}
+            max={Math.max(...prices.map((y: any) => +y.data.preco))}
+          />{" "}
+          {money(x.data.preco)}
+        </p>
+      ))}
+      {[...s.product_approvals, ...s.affiliate_links]
+        .filter((x: any) => x.product === p.id)
+        .map((x: any) => (
+          <p key={x.id}>
+            {date(x.created)} · {s.names[x.actor]} ·{" "}
+            {x.data.estado || x.data.status} {x.data.observacao || x.data.url}
+          </p>
+        ))}
+    </details>
+  );
+}
+export function Offers(props: any) {
+  const { s, filter, mut, go, tell } = props;
+  const [tab, choose] = useState(filter || "Pendentes"),
+    [f, set] = useState<any>({}),
+    [id, pick] = useState(""),
+    [limit, more] = useState(12),
+    [batch, select] = useState<string[]>([]),
+    [compact, list] = useState(false);
+  const rules = s.search_profiles.filter((x: any) => x.data.ativo);
+  const all = s.products.filter((p: any) =>
+    tab === "Hoje"
+      ? date(p.created, false) === date(Date.now() / 1000, false)
+      : tab === "Acompanhando"
+        ? watching(p)
+        : tab === "Todas" || situation(p) === tab,
+  );
+  const subset = all.filter(
+    (p: any) => tab !== "Pendentes" || f.todas || pendingByRule(s, p),
+  );
+  const contains = (x: string, y: string) =>
+    !y || (x || "").toLowerCase().includes(y.toLowerCase());
+  const num = (n: any) => Number(String(n).replace(",", "."));
+  const ps = subset
+    .filter(
+      (p: any) =>
+        contains([p.nome, p.descricao, p.marca].join(" "), f.q) &&
+        contains(p.categoria, f.categoria) &&
+        (!f.marketplace || p.marketplace === f.marketplace) &&
+        (!f.regra || p.rules.includes(f.regra)) &&
+        (!f.min || +p.preco >= num(f.min)) &&
+        (!f.max || +p.preco <= num(f.max)) &&
+        ["nota", "desconto"].every(
+          (k) => !f[k] || (p[k] != null && +p[k] >= num(f[k])),
+        ) &&
+        (!f.cupom || p.cupom) &&
+        (!f.disponivel || p.disponibilidade === "Disponível"),
+    )
+    .sort((a: any, b: any) =>
+      f.ordem === "Maior score"
+        ? total(b) - total(a)
+        : f.ordem === "Menor preço"
+          ? a.preco - b.preco
+          : f.ordem === "Maior desconto"
+            ? b.desconto - a.desconto
+            : f.ordem === "Maior nota"
+              ? b.nota - a.nota
+              : b.updated - a.updated,
+    );
+  const p = s.products.find((x: any) => x.id === id);
+  const decide = async (ids: string[], status: string, note = "") => {
+    await mut("decide", { ids, status, note });
+    pick("");
+    select([]);
+    tell(
+      status === "Aprovado"
+        ? "Oferta enviada para Criar Marketing."
+        : status === "Rejeitado"
+          ? "Oferta reprovada."
+          : "Oferta recuperada.",
+    );
+  };
+  function actions(x: any) {
+    const st = situation(x);
+    return st === "Aprovadas" ? (
+      <button
+        className="primary"
+        onClick={() => go("Criar Marketing", "", x.id)}
+      >
+        Criar marketing
+      </button>
+    ) : (
+      <div className="actions">
+        <button className="primary" onClick={() => decide([x.id], "Aprovado")}>
+          Aprovar
+        </button>
+        {st !== "Reprovadas" && (
+          <button
+            className="reject"
+            onClick={() => decide([x.id], "Rejeitado")}
+          >
+            Reprovar
+          </button>
+        )}
+        {st === "Pendentes" ? (
+          <button
+            onClick={async () => {
+              await mut("watch", { id: x.id });
+              pick("");
+              tell("Oferta em acompanhamento.");
+            }}
+          >
+            Acompanhar
+          </button>
+        ) : (
+          <button onClick={() => decide([x.id], "Pendente")}>
+            Voltar à fila
+          </button>
+        )}
+      </div>
+    );
+  }
+  if (p)
+    return (
+      <section>
+        <button className="back" onClick={() => pick("")}>
+          ← Ofertas
+        </button>
+        <ProductSummary p={p} />
+        {actions(p)}
+        <p>{p.descricao}</p>
+        {p.url && s.space === "real" && (
+          <a href={p.url} target="_blank" rel="noreferrer">
+            Ver na loja
+          </a>
+        )}
+        <details>
+          <summary>Editar oferta</summary>
+          <ProductForm {...props} p={p} onDone={() => pick("")} />
+        </details>
+        <details>
+          <summary>Outras decisões</summary>
+          {p.status === "Aprovado" && (
+            <button onClick={() => mut("favorite", { id: p.id })}>
+              {p.favorito ? "Parar acompanhamento" : "Acompanhar"}
+            </button>
+          )}
+          {["Rejeitado", "Arquivado", "Pendente"]
+            .filter(
+              (k) =>
+                p.status !== k && (k !== "Pendente" || p.status === "Aprovado"),
+            )
+            .map((k) => (
+              <button
+                key={k}
+                onClick={() => {
+                  const note = prompt("Observação (opcional)");
+                  if (note !== null) decide([p.id], k, note);
+                }}
+              >
+                {k === "Rejeitado"
+                  ? "Reprovar com motivo"
+                  : k === "Arquivado"
+                    ? "Arquivar"
+                    : "Retornar à fila"}
+              </button>
+            ))}
+        </details>
+        <details>
+          <summary>
+            Score {total(p)} / 100 {p.pontos.includes(null) && " • parcial"}
+          </summary>
+          {labels.map((k, i) => (
+            <p key={k}>
+              {k} · {p.pontos[i] ?? "Sem dados"} / {s.cfg.pesos[i]}
+            </p>
+          ))}
+        </details>
+        <ProductHistory p={p} s={s} />
+      </section>
+    );
+  return (
+    <>
+      <section>
+        <div className="row">
+          <input
+            type="search"
+            placeholder="Buscar ofertas"
+            aria-label="Buscar ofertas"
+            value={f.q || ""}
+            onChange={(e) => {
+              set({ ...f, q: e.target.value });
+              select([]);
+            }}
+          />
+          <button
+            onClick={async () => {
+              const n = await mut("refresh");
+              tell(
+                n +
+                  (n === 1 ? " oferta encontrada" : " ofertas encontradas") +
+                  " • catálogo local" +
+                  (rules.length ? "" : " sem regras ativas"),
+              );
+            }}
+          >
+            Buscar agora
+          </button>
+        </div>
+        <div className="tabs">
+          {["Pendentes", "Acompanhando", "Reprovadas"].map((k) => (
+            <button
+              key={k}
+              aria-pressed={tab === k}
+              onClick={() => {
+                choose(k);
+                select([]);
+                more(12);
+              }}
+            >
+              {k}
+            </button>
+          ))}
+        </div>
+        <details>
+          <summary>Filtros e opções</summary>
+          <label>
+            Situação
+            <select
+              value={tab}
+              onChange={(e) => {
+                choose(e.target.value);
+                select([]);
+              }}
+            >
+              {[
+                "Pendentes",
+                "Acompanhando",
+                "Reprovadas",
+                "Aprovadas",
+                "Hoje",
+                "Todas",
+              ].map((k) => (
+                <option key={k}>{k}</option>
+              ))}
+            </select>
+          </label>
+          <Fields
+            schema={{
+              marketplace: filters.marketplace,
+              categoria: "Categoria",
+              regra: ["Regra", ["", ...rules.map((x: any) => x.data.nome)]],
+              min: "Preço mínimo",
+              max: "Preço máximo",
+              nota: "Avaliação mínima",
+              desconto: "Desconto mínimo (%)",
+              ordem: filters.ordem,
+              cupom: filters.cupom,
+              disponivel: filters.disponivel,
+              todas: ["Incluir ofertas fora das regras", "checkbox"],
+              lote: ["Selecionar e comparar", "checkbox"],
+            }}
+            d={f}
+            set={(v: any) => {
+              set(v);
+              select([]);
+            }}
+          />
+          <div className="row">
+            <button
+              onClick={() => {
+                set({});
+                select([]);
+              }}
+            >
+              Limpar filtros
+            </button>
+            <button onClick={() => list(!compact)}>
+              {compact ? "Cartões" : "Lista"}
+            </button>
+          </div>
+          <details>
+            <summary>Cadastrar sem link</summary>
+            <ProductForm {...props} onDone={() => go("Ofertas", "Todas")} />
+          </details>
+          <details>
+            <summary>Importar CSV</summary>
+            <Importer {...props} />
+          </details>
+        </details>
+        <small>
+          {ps.length} ofertas · {tab}
+          {subset.length < all.length &&
+            " · " + (all.length - subset.length) + " fora das regras ativas"}
+        </small>
+      </section>
+      {batch.length > 0 && (
+        <section>
+          {ps
+            .filter((x: any) => batch.includes(x.id))
+            .map((x: any) => (
+              <div key={x.id}>
+                {x.nome} · {money(x.preco)} · {total(x)} pts
+              </div>
+            ))}
+          <div className="row">
+            <button onClick={() => decide(batch, "Aprovado")}>
+              Aprovar seleção
+            </button>
+            <button onClick={() => decide(batch, "Rejeitado")}>
+              Reprovar seleção
+            </button>
+          </div>
+        </section>
+      )}
+      <div className={compact ? "stack" : "offerGrid"}>
+        {ps.slice(0, limit).map((x: any) => (
+          <section key={x.id} className="offer">
+            {f.lote && (
+              <label>
+                <input
+                  type="checkbox"
+                  checked={batch.includes(x.id)}
+                  onChange={() =>
+                    select(
+                      batch.includes(x.id)
+                        ? batch.filter((k) => k !== x.id)
+                        : [...batch, x.id],
+                    )
+                  }
+                />
+                Selecionar
+              </label>
+            )}
+            <button
+              className="plain"
+              onClick={() => {
+                pick(x.id);
+                scrollTo(0, 0);
+              }}
+            >
+              <ProductSummary p={x} />
+            </button>
+            {!!x.rules.length && <small>Regras · {x.rules.join(" • ")}</small>}
+            {x.mudanca && <em>{x.mudanca}</em>}
+            {actions(x)}
+          </section>
+        ))}
+      </div>
+      {!ps.length && (
+        <Empty>
+          Nenhuma oferta nesta seleção. Confira os filtros ou as regras.
+        </Empty>
+      )}
+      {ps.length > limit && (
+        <button onClick={() => more(limit + 12)}>Ver mais</button>
+      )}
+    </>
+  );
+}

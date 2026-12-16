@@ -1,0 +1,12 @@
+{
+  "name": "Achadinho da Bi",
+  "short_name": "Achadinho da Bi",
+  "display": "standalone",
+  "start_url": "/",
+  "background_color": "#f6f6fc",
+  "theme_color": "#603ddc",
+  "icons": [
+    { "src": "/icon.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/small.png", "sizes": "192x192", "type": "image/png" }
+  ]
+}

@@ -1,0 +1,293 @@
+from .domain import *
+from .db import *
+
+
+def number(value):
+    try:
+        n = Decimal(str(value).replace(",", "."))
+        require(n.is_finite() and 0 <= n <= 10**14)
+        return n
+    except ArithmeticError:
+        raise ValueError("Informe um valor numérico válido.")
+
+
+def validate_rule(d):
+    require(
+        isinstance(d.get("markets", []), list)
+        and set(d.get("markets", [])) <= set(domains),
+        "Marketplace inválido.",
+    )
+    require(
+        isinstance(d.get("ativo", False), bool)
+        and all(
+            isinstance(d.get(k, ""), str)
+            for k in (
+                "nome",
+                "categoria",
+                "subcategoria",
+                "q",
+                "excluir",
+                "ordem",
+                "marketplace",
+            )
+        ),
+        "Confira os campos da regra.",
+    )
+    for k in (
+        "min",
+        "max",
+        "minSales",
+        "maxSales",
+        "desconto",
+        "nota",
+        "avaliacoes",
+        "limite",
+    ):
+        if d.get(k) not in (None, ""):
+            n = number(d[k])
+            if k in ("minSales", "maxSales", "avaliacoes", "limite"):
+                require(n == int(n), "Use números inteiros.")
+            if k in ("nota", "desconto"):
+                require(n <= (5 if k == "nota" else 100), "Confira nota e desconto.")
+    for a, b in (("min", "max"), ("minSales", "maxSales")):
+        if all(d.get(k) not in (None, "") for k in (a, b)):
+            require(number(d[a]) <= number(d[b]), "O mínimo não pode superar o máximo.")
+
+
+def matches(d, p, missing):
+    markets = d.get("markets", [d["marketplace"]] if d.get("marketplace") else [])
+    if markets and p["marketplace"] not in markets:
+        return False
+    for k in ("categoria", "subcategoria"):
+        if norm(d.get(k, "")) not in norm(p[k]):
+            return False
+    text = norm(" ".join(p[k] for k in ("nome", "marca", "descricao", "categoria")))
+    if norm(d.get("q", "")) not in text or any(
+        x in text for x in norm(d.get("excluir", "").replace(",", " ")).split()
+    ):
+        return False
+    if (
+        d.get("cupom")
+        and not p["cupom"]
+        or d.get("disponivel")
+        and p["disponibilidade"] != "Disponível"
+    ):
+        return False
+    for k, key in (
+        ("min", "preco"),
+        ("max", "preco"),
+        ("minSales", "vendas"),
+        ("maxSales", "vendas"),
+        ("nota", "nota"),
+        ("avaliacoes", "avaliacoes"),
+        ("desconto", "desconto"),
+    ):
+        if d.get(k) in (None, ""):
+            continue
+        if p.get(key) == None:
+            missing.add(p["marketplace"] + " • " + key)
+            return False
+        a, b = number(p[key]), number(d[k])
+        if (k.startswith("max") and a > b) or (not k.startswith("max") and a < b):
+            return False
+    return True
+
+
+def evaluate(d, ps):
+    missing = set()
+    found = [p for p in ps if matches(d, p, missing)]
+    order = {
+        "Menor preço": "preco",
+        "Maior nota": "nota",
+        "Maior desconto": "desconto",
+        "Maior score": "score",
+    }.get(d.get("ordem"))
+    if order:
+        found.sort(
+            key=lambda p: (
+                sum(v or 0 for v in p["pontos"])
+                if order == "score"
+                else float(p.get(order) or 0)
+            ),
+            reverse=order != "preco",
+        )
+    return [
+        p["id"] for p in found[: int(number(d.get("limite") or len(found)))]
+    ], sorted(missing)
+
+
+def overview(h, out):
+    logs = h.get("search_executions")
+    jobs = h.get("synchronization_jobs")
+    out["lastSync"] = next(
+        (x["created"] for x in jobs if x["data"].get("externa")), None
+    )
+    out["providers"] = {
+        r["id"]: {k: r["data"].get(k) for k in ("status", "account", "lastSync")}
+        for r in h.c.execute(select(integrations.c.id, integrations.c.data)).mappings()
+        if r["id"] != "Demo"
+    }
+    if h.demo:
+        out["providers"] = {}
+    for p in out["products"]:
+        p["rules"] = []
+    for rule in out["search_profiles"]:
+        rule["last"] = next(
+            (x for x in logs if x["data"].get("perfil") == rule["id"]), None
+        )
+        if rule["data"].get("ativo"):
+            ids, rule["missing"] = evaluate(rule["data"], out["products"])
+            for p in out["products"]:
+                if p["id"] in ids:
+                    p["rules"].append(rule["data"]["nome"])
+    if h.admin:
+        out.update(search_executions=logs, synchronization_jobs=jobs)
+    profile = h.c.scalar(
+        select(settings.c.data).where(settings.c.id == "profile:" + h.user["id"])
+    )
+    out["preferences"] = profile or {}
+    names = {p["id"]: p["nome"] for p in out["products"]}
+    events = []
+    for key, title in [
+        ("product_approvals", "Decisão"),
+        ("publications", "Divulgação"),
+        ("marketing_versions", "Texto salvo"),
+        ("product_prices", "Preço registrado"),
+    ]:
+        for x in out[key][:6]:
+            events.append(
+                dict(
+                    id=x["id"],
+                    created=x["created"],
+                    title=x["data"].get("estado", title)
+                    + " · "
+                    + names.get(x["product"], ""),
+                )
+            )
+    out["recent"] = sorted(events, key=lambda x: -x["created"])[:5]
+
+
+def operate(h, op, b):
+    c = h.c
+    pid = b.get("id")
+    if op == "lookup":
+        raw = b["url"].strip()
+        require(raw and len(raw) <= 3000, "Cole o link do produto.")
+        key = url(raw)
+        market = next(
+            (
+                k
+                for k, hosts in domains.items()
+                if any(
+                    urlsplit(raw).hostname == host
+                    or urlsplit(raw).hostname.endswith("." + host)
+                    for host in hosts
+                )
+            ),
+            None,
+        )
+        require(market, "Use um link HTTPS da Shopee, Amazon ou Magalu.")
+        match = next(
+            (
+                p
+                for p in h.catalog()
+                if p["market"] == market
+                and (p["url"] == key or p["data"]["afiliado"] == raw)
+            ),
+            None,
+        )
+        if match:
+            return dict(id=match["id"])
+        return dict(marketplace=market, url=raw)
+    if op == "manual":
+        if pid:
+            p = h.product(pid)
+            require(
+                p["revision"] == b["revision"],
+                "O produto foi alterado. Atualize a página.",
+            )
+        if b.get("data"):
+            pid = h.save(b["data"], pid)
+        require(pid)
+        h.decide(pid, "Aprovado", "Confirmado no editor")
+        return pid
+    if op == "link":
+        p = h.product(pid)
+        require(
+            p["revision"] == b["revision"] and p["status"] == "Aprovado",
+            "Atualize a oferta.",
+        )
+        d = p["data"]
+        raw = b["afiliado"]
+        require(
+            raw and len(raw) <= 3000 and raw != d["url"] and b["conta"].strip(),
+            "Informe o link de afiliado e o apelido da conta.",
+        )
+        url(raw, p["market"], h.demo)
+        d.update(
+            afiliado=raw,
+            conta=b["conta"].strip(),
+            link=uid(),
+            confirmado=True,
+            validacao=now(),
+        )
+        d.pop("pronto", None)
+        h.log(
+            "affiliate_links",
+            dict(
+                url=raw,
+                conta=d["conta"],
+                status="Confirmado manualmente",
+                origem="Manual",
+            ),
+            pid,
+            d["link"],
+        )
+        h.change(p, d, revision=p["revision"] + 1)
+        return
+    if op == "watch":
+        p = h.product(pid)
+        d = p["data"]
+        d["favorito"] = True
+        h.change(p, d)
+        h.log("product_favorites", dict(ativo=True), pid)
+        h.decide(pid, "Em análise", "Acompanhamento")
+        return
+    if op in ("refresh", "execute"):
+        return h.search(pid if op == "execute" else None)
+    if op == "preferences":
+        d = b["data"]
+        key = "profile:" + h.user["id"]
+        require(
+            not d.get("email") or re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", d["email"]),
+            "E-mail inválido.",
+        )
+        values = {k: str(d.get(k, ""))[:150] for k in ("nome", "email", "channel")}
+        cond = settings.c.id == key
+        if c.scalar(select(settings.c.id).where(cond)):
+            c.execute(update(settings).where(cond).values(data=values))
+        else:
+            c.execute(insert(settings).values(id=key, data=values))
+        return
+    if op == "editUser":
+        require(
+            h.admin
+            and pid != h.user["id"]
+            and b["role"] in ("Administrador", "Operador")
+        )
+        name = b["name"].strip().lower()
+        require(2 <= len(name) <= 80)
+        c.execute(update(users).where(users.c.id == pid).values(name=name))
+        c.execute(
+            update(user_roles).where(user_roles.c.user == pid).values(role=b["role"])
+        )
+        c.execute(delete(sessions).where(sessions.c.user == pid))
+        return
+    if op == "copied":
+        require(
+            not h.demo
+            and h.product(pid)["data"].get("pronto") == b.get("version")
+            and b.get("version")
+        )
+        return
+    raise ValueError("Ação desconhecida.")

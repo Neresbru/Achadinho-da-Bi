@@ -1,0 +1,42 @@
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: ofertas
+      POSTGRES_USER: hub
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD em .env}
+    volumes:
+      - banco:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hub -d ofertas"]
+      interval: 4s
+      timeout: 5s
+      retries: 15
+  app:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://hub:${POSTGRES_PASSWORD}@db/ofertas
+      HUB_KEY: ${HUB_KEY:-}
+      HUB_HOSTS: ${HUB_HOSTS:-127.0.0.1:8080,localhost:8080}
+    volumes:
+      - arquivos:/hub/data
+    ports:
+      - "127.0.0.1:8080:8080"
+  redis:
+    image: redis:7-alpine
+    profiles: ["fila"]
+  worker:
+    build:
+      context: .
+      target: worker
+    command: python -m celery -A backend.worker worker --loglevel=WARNING --concurrency=1
+    depends_on: [redis]
+    profiles: ["fila"]
+    environment:
+      REDIS_URL: redis://redis:6379/0
+volumes:
+  banco:
+  arquivos:

@@ -1,0 +1,213 @@
+import tempfile, os, threading, time, sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path.cwd()))
+import uvicorn
+from playwright.sync_api import sync_playwright
+
+tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+os.environ.update(HUB_DATA=tmp.name, DATABASE_URL="", HUB_HOSTS="127.0.0.1:18082")
+from backend.main import app, engine, migrate, account
+
+migrate()
+with engine.begin() as c:
+    account(c, "tester", "Teste-local-042", "Administrador")
+server = uvicorn.Server(
+    uvicorn.Config(app, host="127.0.0.1", port=18082, log_level="error")
+)
+threading.Thread(target=server.run, daemon=True).start()
+for _ in range(100):
+    if server.started:
+        break
+    time.sleep(0.05)
+assert server.started
+with sync_playwright() as a:
+    browser = a.chromium.launch(channel="msedge", headless=True)
+    page = browser.new_page(permissions=["clipboard-read", "clipboard-write"])
+    page.set_default_timeout(4500)
+    page.on("pageerror", lambda e: print("JS", e))
+    page.on("dialog", lambda d: d.accept())
+    page.on(
+        "response",
+        lambda r: print("HTTP", r.status, r.url) if r.status >= 400 else None,
+    )
+    page.add_init_script(
+        "Object.defineProperty(navigator,'clipboard',{value:{writeText:async t=>window.copied=t}})"
+    )
+    page.goto("http://127.0.0.1:18082")
+
+    def click(name):
+        page.get_by_role("button", name=name, exact=True).first.click()
+
+    def fill(name, v):
+        page.get_by_label(name, exact=True).first.fill(v)
+
+    def sizes(name):
+        for w in (320, 375, 390, 768, 1024, 1440):
+            page.set_viewport_size({"width": w, "height": 880})
+            page.wait_for_timeout(70)
+            width = page.evaluate("document.documentElement.scrollWidth")
+            assert width <= w, (name, w, width)
+        print(name, "OK")
+
+    sizes("Login")
+    fill("Usuário", "tester")
+    page.locator("[name=password]").fill("Teste-local-042")
+    click("Entrar")
+    page.get_by_text("Encontradas hoje").wait_for()
+    sizes("Home")
+    click("Novo Marketing")
+    sizes("Novo Marketing")
+    fill("Link do produto", "https://shopee.com.br/exemplo?id=3")
+    click("Buscar produto")
+    fill("Nome do produto", "Produto interno")
+    fill("Preço promocional (R$)", "29,99")
+    fill("Preço original (R$)", "49")
+    page.get_by_role("combobox", name="Disponibilidade").select_option("Disponível")
+    page.get_by_text("Foto e informações adicionais").click()
+    page.locator("input[type=file]").first.set_input_files("frontend/public/icon.png")
+    page.wait_for_timeout(300)
+    sizes("Cadastro")
+    click("Confirmar informações")
+    fill("Link de afiliado", "https://s.shopee.com.br/teste-interno?x=123&y=4")
+    fill("Apelido da conta", "Conta de teste")
+    click("Confirmar link")
+    page.get_by_text("Link de afiliado · Confirmado").wait_for()
+    click("Gerar marketing")
+    click("Opção 2")
+    page.locator("textarea:visible").first.press("End")
+    page.locator("textarea:visible").first.press_sequentially("!")
+    page.get_by_text("Imagem promocional", exact=True).click()
+    click("Salvar arte")
+    page.locator('img[alt="Arte salva"]').wait_for()
+    sizes("Editor")
+    page.get_by_text("Conferi o preço", exact=False).click()
+    page.get_by_text("Revisei o texto", exact=False).click()
+    click("Copiar marketing")
+    for _ in range(50):
+        if page.evaluate("Boolean(window.copied?.endsWith('x=123&y=4'))"):
+            break
+        page.wait_for_timeout(80)
+    else:
+        raise AssertionError("Falha de cópia")
+
+    def state():
+        return page.evaluate(
+            "async ()=>await (await fetch('/api/state',{method:'POST',headers:{'X-Hub':'1','Content-Type':'application/json'},body:'{}'})).json()"
+        )
+
+    assert not state()["publications"]
+    page.get_by_text("Outras ações").click()
+    click("Marcar como divulgado")
+    page.get_by_role("alert").filter(has_text="Publicação registrada. ×").wait_for()
+    page.wait_for_timeout(400)
+    assert len(state()["publications"]) == 1
+    click("Novo Marketing")
+    fill("Link do produto", "https://shopee.com.br/exemplo?id=3")
+    click("Buscar produto")
+    page.get_by_text("Link de afiliado · Confirmado").wait_for()
+    click("Instagram")
+    click("Gerar marketing")
+    click("Opção 3")
+    assert "#achadinhos" in page.locator("textarea:visible").first.input_value()
+    click("Regras")
+    click("Nova regra")
+    fill("Nome da regra", "Até 200")
+    fill("Preço máximo", "200")
+    page.get_by_label("Shopee", exact=True).check()
+    page.get_by_label("Amazon", exact=True).check()
+    sizes("Regras")
+    click("Salvar regra")
+    page.get_by_text("Gerenciar regra").click()
+    click("Executar agora")
+    page.get_by_text("1 ofertas no catálogo local.", exact=False).wait_for()
+    click("Tarefa")
+    sizes("Tarefa")
+    fill("Valor","1")
+    page.get_by_role("combobox",name="Tipo").select_option("Minuto")
+    fill("Data de início","2025-01-01T08:30")
+    click("Salvar tarefa")
+    page.get_by_text("Última busca",exact=False).wait_for(timeout=16000)
+    assert state()["task"]["last"]["total"]==1
+    page.get_by_label("Tarefa ativa").uncheck()
+    click("Salvar tarefa")
+    page.get_by_text("Pausada",exact=True).wait_for()
+    click("Ofertas")
+    page.get_by_text("Filtros e opções").click()
+    page.get_by_text("Cadastrar sem link").click()
+    fill("Nome do produto", "Fone teste")
+    fill("Preço promocional (R$)", "39")
+    click("Salvar oferta")
+    page.get_by_text("Fone teste").first.wait_for()
+    click("Pendentes")
+    click("Buscar agora")
+    page.get_by_text("2 ofertas encontradas",exact=False).wait_for()
+    click("Acompanhar")
+    click("Acompanhando")
+    page.get_by_text("Fone teste").first.wait_for()
+    click("Reprovar")
+    click("Reprovadas")
+    sizes("Ofertas")
+    click("Aprovar")
+    page.get_by_text("Oferta enviada", exact=False).wait_for()
+    click("Criar Marketing")
+    page.get_by_text("Fone teste").first.click()
+    click("Telegram")
+    click("Gerar marketing")
+    click("Opção 1")
+    assert "Loja: Shopee" in page.locator("textarea:visible").first.input_value()
+    sizes("Criar Marketing")
+    click("Integrações")
+    sizes("Integrações")
+    click("Administração")
+    for item in [
+        "Minha conta",
+        "Histórico de marketing",
+        "Usuários",
+        "Configurações gerais",
+        "Logs",
+        "Campanhas",
+        "Comissões",
+        "Relatórios",
+    ]:
+        page.locator("main select").first.select_option(item)
+        sizes(item)
+    page.set_viewport_size({"width": 320, "height": 800})
+    click("Mais")
+    click("Administração")
+    click("Abrir demonstração")
+    click("Mais")
+    click("Administração")
+    click("Carregar 32 produtos")
+    page.get_by_text("Limpar demonstração").wait_for()
+    click("Home")
+    page.screenshot(path="data/home-mobile.png")
+    sizes("Demonstração")
+    page.screenshot(path="data/home-desktop.png")
+    click("Ofertas")
+    sizes("Ofertas demo")
+    server.should_exit = True
+    for _ in range(100):
+        if not server.started or not server.servers[0].is_serving():
+            break
+        time.sleep(0.05)
+    time.sleep(0.5)
+    engine.dispose()
+    server = uvicorn.Server(
+        uvicorn.Config(app, host="127.0.0.1", port=18082, log_level="error")
+    )
+    threading.Thread(target=server.run, daemon=True).start()
+    for _ in range(100):
+        if server.started:
+            break
+        time.sleep(0.05)
+    assert server.started
+    page.reload()
+    click("Administração")
+    click("Voltar ao real")
+    click("Administração")
+    page.locator("main select").first.select_option("Histórico de marketing")
+    page.get_by_text("1 registros").wait_for()
+    print("reinício OK")
+    browser.close()
+server.should_exit = True
