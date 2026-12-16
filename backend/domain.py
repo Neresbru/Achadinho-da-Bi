@@ -3,7 +3,7 @@ from urllib.parse import urlsplit
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field, ConfigDict
 from .connectors import *
-from .db import now, uid, root
+from .db import now, uid, root, media_files, serverless
 
 
 def require(ok, msg="Dados inválidos."):
@@ -55,7 +55,7 @@ def url(s, market=None, demo=False):
     return normalized
 
 
-def picture(s):
+def picture(s, connection=None):
     if not s:
         return ""
     if s.startswith("/media/") and re.fullmatch("/media/[a-f0-9]{32}.png", s):
@@ -71,7 +71,16 @@ def picture(s):
             im = ImageOps.exif_transpose(im).convert("RGBA")
             im.thumbnail((2000, 2000))
             name = uid() + ".png"
-            im.save(root / name)
+            if serverless or (
+                connection is not None and connection.dialect.name == "postgresql"
+            ):
+                buf = io.BytesIO()
+                im.save(buf, format="PNG")
+                connection.execute(
+                    media_files.insert().values(id=name, body=buf.getvalue())
+                )
+            else:
+                im.save(root / name)
             return "/media/" + name
     except Exception:
         raise ValueError(
@@ -106,14 +115,14 @@ class Product(BaseModel):
     verificacao: str = ""
 
 
-def parse(raw, demo=False, preview=False):
+def parse(raw, demo=False, preview=False, connection=None):
     raw = {k: v for k, v in raw.items() if v not in ("", None)}
     for k in ["preco", "original", "nota"]:
         if k in raw:
             raw[k] = str(raw[k]).replace(",", ".")
     if raw.get("imagem", "").startswith("data:"):
         require(not preview, "Use URL de imagem no CSV.")
-        raw["imagem"] = picture(raw["imagem"])
+        raw["imagem"] = picture(raw["imagem"], connection)
     p = Product(**raw)
     require(p.marketplace in domains and len(norm(p.nome)) >= 2)
     require(p.disponibilidade in ("Disponível", "Indisponível", "Não informada"))

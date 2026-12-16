@@ -185,11 +185,37 @@ function App() {
     wait(true);
     fail("");
     try {
-      const res = await fetch("/api/" + op, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Hub": "1" },
-        body: JSON.stringify({ space, ...b }),
-      });
+      const json = JSON.stringify({ space, ...b });
+      const body = new Blob([json], { type: "application/json" });
+      if (body.size > 8000000)
+        throw Error("Arquivo muito grande. Reduza a imagem ou o lote.");
+      let res: Response;
+      if (body.size > 4000000) {
+        const url = "/api/parts/" + op;
+        const headers = {
+          "Content-Type": "application/octet-stream",
+          "X-Hub": "1",
+        };
+        res = await fetch(url, {
+          method: "POST",
+          headers,
+          body: body.slice(0, 4000000),
+        });
+        if (res.ok) {
+          const { part } = await res.json();
+          res = await fetch(url, {
+            method: "POST",
+            headers: { ...headers, "X-Hub-Part": part },
+            body: body.slice(4000000),
+          });
+        }
+      } else {
+        res = await fetch("/api/" + op, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Hub": "1" },
+          body: json,
+        });
+      }
       if (res.status === 401) store(null);
       if (!res.ok)
         throw Error(

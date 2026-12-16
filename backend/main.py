@@ -1,5 +1,12 @@
 import collections
-from .scheduler import lifespan, lock, task
+from .scheduler import lifespan, lock, task, tick
+from .runtime import serverless, hosts
+from fastapi import Body
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from fastapi.responses import StreamingResponse
+from fastapi.encoders import jsonable_encoder
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -7,28 +14,41 @@ from sqlalchemy.exc import IntegrityError
 from pydantic import ValidationError
 from .service import *
 
-app = FastAPI(title="Achadinho da Bi", version="1.0", lifespan=lifespan)
+app = FastAPI(
+    title="Achadinho da Bi", version="1.0", lifespan=None if serverless else lifespan
+)
 
 rates = collections.defaultdict(list)
 
 
 @app.middleware("http")
 async def security(request: Request, call_next):
-    host = request.headers.get("host")
-    if host not in os.getenv("HUB_HOSTS", "localhost:8080,127.0.0.1:8080").split(","):
+    host = request.headers.get("host", "").lower()
+    if host not in hosts():
         return Response(status_code=403)
+    if engine is None and request.url.path != "/api/health":
+        return JSONResponse({"detail": "Serviço sem configuração de produção."}, 503)
     if request.method == "POST":
-        if request.headers.get("x-hub") != "1" or request.headers.get(
-            "origin", str(request.base_url).rstrip("/")
-        ) != str(request.base_url).rstrip("/"):
-            return Response(status_code=403)
+        origin = "https://" + host if serverless else str(request.base_url).rstrip("/")
         if (
-            not request.headers.get("content-length", "").isdigit()
-            or int(request.headers["content-length"]) > 8000000
+            request.headers.get("x-hub") != "1"
+            or request.headers.get("origin", origin) != origin
         ):
+            return Response(status_code=403)
+        length = request.headers.get("content-length")
+        if length is not None and (not length.isdigit() or int(length) > 8000000):
             return Response(status_code=413)
         login = request.url.path == "/api/login"
-        key = (request.client.host, login)
+        key = (request.client.host if request.client else "unknown", login)
+        if serverless:
+            key = (
+                request.headers.get("x-vercel-forwarded-for", key[0])
+                .split(",")[0]
+                .strip(),
+                login,
+            )
+        if len(rates) > 10000:
+            rates.clear()
         rates[key] = [x for x in rates[key] if now() - x < 60]
         if len(rates[key]) >= (10 if login else 300):
             return JSONResponse(
@@ -80,17 +100,87 @@ def current(c, r):
     return dict(user)
 
 
+def stream_bytes(content, media_type):
+    return StreamingResponse(
+        (content[i : i + 65536] for i in range(0, len(content), 65536)),
+        media_type=media_type,
+    )
+
+
+@app.exception_handler(SQLAlchemyError)
+async def unavailable(request, exc):
+    return JSONResponse(
+        {"detail": "Banco de dados indisponível ou não inicializado."}, 503
+    )
+
+
+@app.get("/api/health")
+def health():
+    try:
+        if engine is None:
+            raise RuntimeError()
+        with engine.connect() as c:
+            version = c.scalar(text("SELECT version_num FROM alembic_version"))
+            if version != "002" or not c.scalar(
+                select(settings.c.id).where(settings.c.id == "config")
+            ):
+                raise RuntimeError()
+            c.execute(select(media_files.c.id).limit(1))
+        return {"status": "ok", "database": "connected"}
+    except Exception:
+        return JSONResponse({"status": "unavailable", "database": "not_ready"}, 503)
+
+
+@app.get("/api/cron", include_in_schema=False)
+def cron(request: Request):
+    secret = os.getenv("CRON_SECRET", "")
+    if len(secret) < 32 or not secrets.compare_digest(
+        request.headers.get("authorization", "").encode(), ("Bearer " + secret).encode()
+    ):
+        raise HTTPException(401, "Não autorizado.")
+    with engine.begin() as c:
+        c.execute(delete(upload_parts).where(upload_parts.c.created < now() - 300))
+    return {"executed": sum(tick(space) is not None for space in ("real", "demo"))}
+
+
 @app.get("/media/{name}")
 def media(name: str, request: Request):
+    if not re.fullmatch("[a-f0-9]{32}.png", name):
+        raise HTTPException(404)
     with engine.connect() as c:
         current(c, request)
-    if not re.fullmatch("[a-f0-9]{32}.png", name) or not (root / name).is_file():
+        if serverless or engine.dialect.name == "postgresql":
+            body = c.scalar(select(media_files.c.body).where(media_files.c.id == name))
+            if body:
+                return stream_bytes(body, "image/png")
+    if serverless or not (root / name).is_file():
         raise HTTPException(404)
     return FileResponse(root / name)
 
 
+def throttle_login(request):
+    if not serverless:
+        return
+    addr = request.headers.get("x-vercel-forwarded-for") or (
+        request.client.host if request.client else "unknown"
+    )
+    key = digest(addr.split(",")[0].strip() + ":" + str(now() // 60))
+    with engine.begin() as c:
+        c.execute(delete(login_limits).where(login_limits.c.expires < now()))
+        stmt = pg_insert(login_limits).values(id=key, hits=1, expires=now() + 120)
+        n = c.scalar(
+            stmt.on_conflict_do_update(
+                index_elements=[login_limits.c.id],
+                set_={"hits": login_limits.c.hits + 1},
+            ).returning(login_limits.c.hits)
+        )
+    if n > 10:
+        raise HTTPException(429, "Aguarde um minuto para tentar novamente.")
+
+
 @app.post("/api/login")
 def login(b: dict, request: Request, response: Response):
+    throttle_login(request)
     with engine.begin() as c:
         u = (
             c.execute(
@@ -130,7 +220,7 @@ def login(b: dict, request: Request, response: Response):
             token,
             httponly=True,
             samesite="strict",
-            secure=request.url.scheme == "https",
+            secure=serverless or request.url.scheme == "https",
             max_age=43200,
         )
         return True
@@ -205,6 +295,45 @@ def create_product(
     )
 
 
+@app.post("/api/parts/{op}", include_in_schema=False)
+def large_request(
+    op: str,
+    request: Request,
+    response: Response,
+    chunk: bytes = Body(media_type="application/octet-stream"),
+):
+    """Reassemble at most two authenticated pieces, never a client-supplied file path."""
+    if (
+        op not in {"save", "manual", "asset", "csv", "report"}
+        or not 0 < len(chunk) <= 4000000
+    ):
+        raise HTTPException(413)
+    token = request.headers.get("x-hub-part")
+    with lock, engine.begin() as c:
+        user = current(c, request)
+        owner = upload_parts.c.owner == user["id"]
+        c.execute(delete(upload_parts).where(upload_parts.c.created < now() - 300))
+        if not token:
+            c.execute(delete(upload_parts).where(owner))
+            key = uid()
+            c.execute(insert(upload_parts).values(id=key, owner=user["id"], body=chunk))
+            return {"part": key}
+        start = c.scalar(
+            delete(upload_parts)
+            .where(owner, upload_parts.c.id == token)
+            .returning(upload_parts.c.body)
+        )
+        if not start:
+            raise HTTPException(409, "Envio expirado. Tente novamente.")
+    try:
+        payload = json.loads(start + chunk)
+        if not isinstance(payload, dict):
+            raise ValueError()
+    except (ValueError, UnicodeError):
+        raise HTTPException(422, "Envio inválido.")
+    return api(op, payload, request, response)
+
+
 @app.post(
     "/api/{op}",
     description="Envie o cabeçalho X-Hub com valor 1 e o cookie de sessão. Consulte o README para as operações.",
@@ -223,7 +352,19 @@ def api(op: str, b: dict, request: Request, response: Response):
                 return
             space = b.get("space", "real")
             require(space in ("demo", "real"))
-            return Hub(c, user, space).run(op, b)
+            if serverless and op not in ("state", "generate", "lookup"):
+                c.execute(text("SELECT pg_advisory_xact_lock(72359001)"))
+            result = Hub(c, user, space).run(op, b)
+            if serverless and op == "state":
+                return stream_bytes(
+                    json.dumps(
+                        jsonable_encoder(result),
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    ).encode(),
+                    "application/json",
+                )
+            return result
     except ValidationError:
         raise HTTPException(422, "Confira os dados do formulário.")
     except ValueError as e:
@@ -244,4 +385,5 @@ def api(op: str, b: dict, request: Request, response: Response):
         raise HTTPException(422, "Confira os dados enviados.")
 
 
-app.mount("/", StaticFiles(directory="frontend/dist", html=True, check_dir=False))
+if not serverless:
+    app.mount("/", StaticFiles(directory="frontend/dist", html=True, check_dir=False))

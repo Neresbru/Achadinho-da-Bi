@@ -97,12 +97,15 @@ connectors = {
 }
 
 
-def openai(key, model, prompt=None):
+def openai(key, model, prompt=None, deadline=None):
     if not key or not model:
         raise ValueError("Configure a chave e o modelo.")
     for attempt in range(3):
         try:
-            with httpx.Client(timeout=15, trust_env=False) as client:
+            remaining = deadline - time.monotonic() if deadline else 15
+            if remaining < 1:
+                break
+            with httpx.Client(timeout=min(remaining, 15), trust_env=False) as client:
                 headers = {"Authorization": "Bearer " + key}
                 if prompt is None:
                     r = client.get("https://api.openai.com/v1/models", headers=headers)

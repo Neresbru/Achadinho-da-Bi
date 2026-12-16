@@ -10,3 +10,10 @@ __pycache__/
 *.key
 *.bak
 *.zip
+
+.vercel/
+.env.*
+!.env.example
+*.dump
+*.pem
+*.sql

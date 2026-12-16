@@ -21,12 +21,24 @@ from sqlalchemy import (
 from argon2 import PasswordHasher
 from cryptography.fernet import Fernet
 
+from sqlalchemy import LargeBinary
+from .runtime import serverless, database, configured_key
+
 root = Path(os.getenv("HUB_DATA", "data")).resolve()
-root.mkdir(exist_ok=True, parents=True)
-engine = create_engine(
-    os.getenv("DATABASE_URL") or "sqlite:///" + (root / "hub.db").as_posix()
-)
-if engine.dialect.name == "sqlite":
+if not serverless:
+    root.mkdir(exist_ok=True, parents=True)
+    engine = database(
+        os.getenv("DATABASE_URL") or "sqlite:///" + (root / "hub.db").as_posix()
+    )
+else:
+    try:
+        engine = database(os.getenv("DATABASE_URL"), cloud=True)
+        configured_key()
+    except Exception:
+        # Configuration failures must never cause SQLite or local key fallback.
+        engine = None
+
+if engine is not None and engine.dialect.name == "sqlite":
 
     @event.listens_for(engine, "connect")
     def configure(conn, _):
@@ -80,6 +92,17 @@ sessions = table("user_sessions", ref("user", "users"), C("expires", BigInteger)
 markets = table("marketplaces", field("name"))
 integrations = table("marketplace_integrations", C("secret", String), payload())
 settings = table("system_settings", payload())
+upload_parts = table(
+    "upload_parts",
+    ref("owner", "users", unique=True),
+    C("body", LargeBinary, nullable=False),
+)
+media_files = table("media_files", C("body", LargeBinary, nullable=False))
+login_limits = table(
+    "login_limits",
+    C("hits", Integer, nullable=False),
+    C("expires", BigInteger, index=True, nullable=False),
+)
 
 
 def scoped(name, *cols):
@@ -115,6 +138,8 @@ for name in (
 
 
 def cipher():
+    if serverless:
+        return configured_key()
     key = os.getenv("HUB_KEY")
     if not key:
         path = root / "master.key"
@@ -131,7 +156,7 @@ def migrate():
     from alembic.command import upgrade
 
     cfg = Config()
-    cfg.set_main_option("script_location", "backend/migrations")
+    cfg.set_main_option("script_location", str(Path(__file__).parent / "migrations"))
     upgrade(cfg, "head")
 
 

@@ -165,9 +165,9 @@ export function Task({ s, mut, tell }: any) {
         </div>
       )}
       <small>
-        Deixe o servidor ligado. O navegador pode ficar fechado. Se o início já
-        passou, uma nova programação executa a primeira busca em até cinco
-        segundos.
+        {s.externalScheduler
+          ? "Na nuvem, a busca depende do agendador externo. A execução ocorre na primeira chamada após o horário programado."
+          : "Deixe o servidor ligado. O navegador pode ficar fechado. Se o início já passou, uma nova programação executa a primeira busca em até cinco segundos."}
       </small>
     </section>
   );

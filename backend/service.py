@@ -57,7 +57,7 @@ class Hub:
         )
 
     def save(self, raw, id=None, source="Manual", preview=False, seen=None):
-        d, keys = parse(raw, self.demo, preview)
+        d, keys = parse(raw, self.demo, preview, self.c)
         clauses = [
             products.c[k] == keys[k] for k in ["name", "url", "external"] if keys[k]
         ]
@@ -286,6 +286,7 @@ class Hub:
             out["integrations"] = {
                 r["id"]: r["data"] for r in rows(self.c, integrations)
             }
+        out["externalScheduler"] = serverless
         out["task"] = task(self.c, self.space)
         overview(self, out)
         return out
@@ -681,11 +682,13 @@ class Hub:
                         r and r["data"]["status"] == "Ativa",
                         "OpenAI inativa. Use o modelo local.",
                     )
+                    deadline = time.monotonic() + 42 if serverless else None
                     options = [
                         openai(
                             cipher().decrypt(r["secret"].encode()).decode(),
                             r["data"]["model"],
                             json.dumps([channel, tone, options[i]], ensure_ascii=False),
+                            deadline=deadline,
                         )
                         for i in range(3)
                     ]
@@ -697,7 +700,7 @@ class Hub:
             require(b.get("revision", rev) == rev, "Produto alterado. Recarregue.")
             if op == "asset":
                 require(b["image"].startswith("data:image/"))
-                d["arte"] = picture(b["image"])
+                d["arte"] = picture(b["image"], self.c)
                 self.log("marketing_assets", dict(imagem=d["arte"], revision=rev), id)
                 d.pop("pronto", None)
             elif op == "draft":

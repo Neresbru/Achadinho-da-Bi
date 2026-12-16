@@ -2,6 +2,8 @@
 
 Central local para cadastrar, selecionar e divulgar ofertas por decisão humana. Funciona sem chaves externas. Não existe cadastro público nem senha padrão.
 
+Para publicar na Vercel com PostgreSQL Neon, siga [DEPLOY_VERCEL.md](DEPLOY_VERCEL.md). A execução local continua disponível.
+
 ## Começar no Windows
 
 No computador de desenvolvimento, abra **Iniciar.cmd** nesta pasta. Na primeira execução, escolha o nome do administrador e uma senha de pelo menos 10 caracteres. A senha não aparece ao digitar. Confirme a senha e aguarde o navegador. Mantenha a janela aberta. Use Ctrl+C para parar.
@@ -101,6 +103,7 @@ Para restaurar, pare o serviço, renomeie a pasta data existente para preservá-
 ### Testes e diagnóstico
 
 ```powershell
+.\.venv\Scripts\python -m pip install -r requirements-dev.txt
 .\.venv\Scripts\python -m pytest -q
 npm.cmd --prefix frontend test
 npm.cmd --prefix frontend run build
