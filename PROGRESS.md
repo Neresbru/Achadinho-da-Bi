@@ -53,3 +53,22 @@ Pendências externas mantidas: APIs de marketplace, geração e validação ofic
 - frontend/src/task.tsx, main.tsx, settings.tsx, catalog.tsx e style.css. Ofertas → Buscar agora substitui Atualizar ofertas. Os campos de frequência antigos permaneceram nos dados de regras, mas a programação passa a ser única por ambiente.
 - backend/scheduler.py executa a rotina durante o ciclo de vida do FastAPI em main.py. POST /api/task salva e GET /api/task consulta. service.py e operations.py compartilham a busca. Persistência em system_settings sem nova migration. Os registros de execução usam search_executions e synchronization_jobs.
 - Seis testes de API aprovados, incluindo relógio controlado para intervalos, atrasos, persistência e pausa. TypeScript e Vite aprovados. Edge executou uma tarefa em base temporária, pausou a rotina, buscou manualmente e validou as seis larguras. Servidor local reiniciado. Nenhuma frequência foi ativada nos ambientes do usuário. Sem consulta remota aos marketplaces.
+
+
+## Refatoração operacional V2 e integridade • 18/12/2026
+
+A busca por palavra-chave e ID de categoria usa o conector Shopee para descoberta, atualização manual e tarefas. O serviço compartilhado aplica os critérios locais, contabiliza retornos e descartes, evita duplicação por loja e item, preserva o vínculo de afiliado e registra preços. A informação da vitrine e a contagem de vendas da API ficam separadas. A edição de campos retornados exige optar pela correção. Mudanças relevantes invalidam a divulgação corrente.
+
+Ofertas, publicidade e confirmação de divulgação têm estados próprios. Histórico de Marketing saiu de Administração. A fila de criação prioriza pendentes. A prévia usa foto original, preço e link. Há aprovação, reprovação com motivo, reabertura e versões anteriores. A PWA identifica versões pelo HTML compilado e avisa quando o novo worker assume o controle.
+
+### Evidências locais
+
+- 12 testes do backend aprovados. Incluem paginação, duas regras, limitação de chamadas, filtros de vendas, reconsulta, histórico e rejeição, além dos fluxos anteriores. A Shopee autenticada foi simulada.
+- TypeScript, build Vite e build local da CLI Vercel passaram. O mapa de arquivos da função Python inclui backend/discovery.py. Permanecem avisos de dependências do lucide-react e do cliente de teste Starlette.
+- PostgreSQL temporário com TLS passou em migração de teste, importação, recriptografia, persistência, deduplicação após consulta manual e cron autenticado. A troca de conexão preservou o cadastro. Não houve migration nova ou acesso ao Neon de produção.
+- Edge com Playwright passou nas larguras 320, 375, 390, 768, 1024 e 1440 px, na substituição local do service worker, no formulário, na geração, aprovação, cópia, compartilhamento de arquivo com legenda simulado, confirmação explícita e reinício. Os testes substituem a área de transferência e a Web Share API. Nenhum envio externo ocorreu.
+- O anúncio público confirmou os preços e o desconto indicados pelo usuário. O período das vendas, o acumulado, o esquema da conta, o retorno oficial autenticado e a atribuição de comissão continuam pendentes. Consulte INTEGRACAO_SHOPEE.md para o procedimento de comparação sanitizada.
+
+### Publicação pendente
+
+Revisar arquivos, publicar frontend e backend juntos apenas quando autorizado, conferir o plano, testar o acionador em ambiente controlado e validar a PWA e o compartilhamento em aparelho real. Não houve push ou deploy. A V2 preserva o esquema atual e utiliza os campos JSON das tabelas existentes.

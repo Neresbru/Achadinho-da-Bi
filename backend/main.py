@@ -66,7 +66,7 @@ async def security(request: Request, call_next):
     )
     if request.url.path not in ("/docs", "/redoc"):
         r.headers["Content-Security-Policy"] = (
-            "default-src 'self'; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+            "default-src 'self'; connect-src 'self' https://*.susercontent.com https://*.shopeemobile.com; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
         )
     return r
 

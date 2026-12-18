@@ -80,7 +80,9 @@ export function Task({ s, mut, tell }: any) {
           {!current.start
             ? "Não configurada"
             : current.active
-              ? "Ativa"
+              ? s.externalScheduler
+                ? "Programada"
+                : "Ativa"
               : "Pausada"}
         </em>
       </div>
@@ -89,8 +91,10 @@ export function Task({ s, mut, tell }: any) {
           ? "A busca aplica " +
             count +
             (count === 1 ? " regra ativa." : " regras ativas.")
-          : "Sem regras ativas, a busca considera todo o catálogo."}{" "}
-        Por enquanto, a consulta é local.
+          : "Ative uma regra para buscar ofertas."}{" "}
+        {s.space === "demo"
+          ? "Demonstração sem acesso externo."
+          : "Busca pela API de afiliados da Shopee."}
       </p>
       <form onSubmit={save} className="taskForm">
         <div className="row">
@@ -147,6 +151,17 @@ export function Task({ s, mut, tell }: any) {
           Não foi possível atualizar a situação. Confira a conexão.
         </p>
       )}
+      {s.externalScheduler && (
+        <p>
+          {!s.triggerSecret
+            ? "CRON_SECRET ausente ou insuficiente"
+            : last?.time
+              ? "Último acionamento registrado em " +
+                date(last.time) +
+                " • confira a recorrência externa"
+              : "Acionador externo ainda não confirmado"}
+        </p>
+      )}
       {current.next != null && (
         <div className="pair">
           Próxima busca<b>{date(current.next)}</b>
@@ -155,6 +170,10 @@ export function Task({ s, mut, tell }: any) {
       {last && (
         <div>
           Última busca · {date(last.time)}
+          <small>
+            {last.seconds ?? "—"} s · {last.returned ?? "—"} retornos ·{" "}
+            {last.new || 0} importadas
+          </small>
           <small>
             {last.error ||
               last.total +

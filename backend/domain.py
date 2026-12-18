@@ -96,6 +96,8 @@ class Product(BaseModel):
     original: Decimal | None = Field(None, gt=0, max_digits=14, decimal_places=2)
     desconto_informado: int | None = Field(None, ge=0, le=100)
     nota: Decimal | None = Field(None, ge=0, le=5)
+    acumuladas: int | None = Field(None, ge=0)
+    vendas_publicas: str = Field("", max_length=60)
     vendas: int | None = Field(None, ge=0)
     avaliacoes: int | None = Field(None, ge=0)
     categoria: str = ""
@@ -139,6 +141,10 @@ def parse(raw, demo=False, preview=False, connection=None):
     url(p.afiliado, p.marketplace, demo)
     require(
         not p.afiliado or p.afiliado != p.url, "Informe um link de afiliado distinto."
+    )
+    require(
+        not p.original or p.original >= p.preco,
+        "O preço original precisa ser igual ou superior ao atual.",
     )
     d = p.model_dump(mode="json")
     d["desconto"] = (
@@ -214,54 +220,32 @@ def template(d, channel, tone, i):
         )
     price = money(d["preco"])
     original = Decimal(d["original"]) if d.get("original") else None
-    saving = original - Decimal(d["preco"]) if original else None
-    was = ("De " + money(original) + " por ") if original else ""
-    pct = str(d["desconto"]) + "% OFF" if d.get("desconto") else ""
-    rating = "⭐ " + d["nota"] + " de 5" if d.get("nota") else ""
-    coupon = "🎟 Cupom " + d["cupom"] if d.get("cupom") else ""
-    details = d["descricao"] or d["marca"]
-    economy = (
-        "Economize " + money(saving) if saving and saving > 0 else "Confira os detalhes"
-    )
-    name = d["nome"]
-    group = d["categoria"] or d["marketplace"]
-    lines = [
-        [head, name, was + price, pct, details, rating, coupon],
-        [
-            "✨ Um achado em " + group + "!",
-            "Que tal conhecer " + name + "?",
-            details,
-            coupon,
-            "💰 " + price + (" • antes " + money(original) if original else ""),
-            pct,
-            rating,
-        ],
-        [
-            economy + " · " + name,
-            details,
-            rating,
-            "Preço da oferta: " + price,
-            ("Preço anterior: " + money(original) if original else ""),
-            pct,
-            coupon,
-        ],
-    ][i]
-    action = ["Veja a oferta", "Confira no site", "Compare e escolha"][i]
+    was = "De " + money(original) if original and original > Decimal(d["preco"]) else ""
     if channel == "WhatsApp":
-        lines.append("🛍 " + action + " 👇")
-    elif channel == "Telegram":
-        lines.extend(
-            [d["frete"], "Loja: " + d["marketplace"], action + " pelo link abaixo."]
-        )
+        was = "~" + was + "~" if was else ""
+        price = "*Por " + price + "*"
     else:
-        if channel == "Instagram Reels":
-            lines.insert(0, "Mostre o produto e apresente o preço.")
-        lines.extend(
-            [
-                "Toque no sticker de link nos Stories."
-                if channel == "Instagram Stories"
-                else action + " pelo link na bio ou nos Stories.",
-                "#achadinhos #oferta #" + re.sub(r"[^a-z0-9]", "", norm(group)),
-            ]
-        )
+        price = "💰 Por " + price
+    lines = [
+        [head, "✨ Olha este achadinho", "🔎 Vale conferir"][i],
+        d["nome"],
+        str(d["desconto"]) + "% OFF" if d.get("desconto") else "",
+        was,
+        price,
+        "⭐ " + str(d["nota"]) + " de 5" if d.get("nota") else "",
+        "🎟 Cupom " + d["cupom"] if d.get("cupom") else "",
+        ["Veja a oferta 👇", "Confira na loja 👇", "Veja os detalhes 👇"][i],
+    ]
+    if channel.startswith("Instagram"):
+        lines[-1] += " #achadinhos"
     return "\n".join(filter(None, lines))
+
+
+def message(text, link, demo=False):
+    return (
+        ("DEMONSTRAÇÃO\n" if demo else "")
+        + text.strip()
+        + "\n"
+        + link
+        + "\n\nPublicidade • Posso receber comissão pelo link de afiliado."
+    )

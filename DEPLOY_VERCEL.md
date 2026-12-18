@@ -1,5 +1,18 @@
 # Achadinho da Bi na Vercel
 
+## Atualização V2 • 18/12/2026
+
+Para o projeto existente na Vercel, mantenha o preset, diretórios, comandos e variáveis atuais. **Esta versão não requer migration, provisionamento, importação ou troca de HUB_KEY.** A revisão 002 existente basta. As instruções de inicialização abaixo atendem instalações novas. O diagnóstico inicial de 16/12 é histórico.
+
+1. Revise o diff e inclua os arquivos novos backend/discovery.py, frontend/src/history.tsx e frontend/release.mjs na publicação que autorizar. Mantenha o frontend e o backend no mesmo deploy. O comando de build do frontend já executa a etapa de versionamento da PWA.
+2. Confira DATABASE_URL, HUB_KEY, HUB_HOSTS e CRON_SECRET no ambiente de destino sem exportá-los. Em Preview, use uma base isolada e host autorizado. Valide /api/health, login, regras, aprovação, histórico, compartilhamento e atualização da PWA antes de promover a versão.
+3. No ambiente real, execute o teste de conexão da Shopee. Valide primeiro uma regra pequena. Confira os retornos e os registros de preço. Só depois habilite Tarefa. Configure a chamada autenticada de /api/cron conforme a seção de agendamento. A presença do segredo não garante chamadas recorrentes.
+4. Confira o plano no painel. O projeto define maxDuration de 60 segundos. A busca limita páginas e interrompe novas consultas após 32 segundos e novas gravações de produtos após 44 segundos. São limites preventivos locais sujeitos à latência da rede e do banco. Confira o resumo de lotes interrompidos. O agendamento tenta retomar a regra que ficou sem consulta. Veja os [limites de cron](https://vercel.com/docs/cron-jobs/usage-and-pricing) e de [Functions](https://vercel.com/docs/functions/limitations). Não foi possível inspecionar o plano contratado.
+5. Com uma aba da versão anterior aberta, volte ao aplicativo e confira a atualização. Versões V2 avisam quando o novo worker assume o controle. Na primeira transição de um cliente antigo, recarregue a aba manualmente se necessário. A navegação usa rede e respostas privadas ficam fora do cache. Se ocorrer regressão, reverta o deployment e mantenha os dados e a chave.
+
+### Guia original para instalação
+
+
 Guia de implantação e validação de 16/12/2026. As mudanças estão no diretório local do projeto. Não houve push, publicação, criação de conta, alteração de domínio ou transferência de dados ao Neon.
 
 **Diagnóstico.** Na consulta pública, tanto [a raiz](https://achadinho-da-bi.vercel.app/) quanto [a API](https://achadinho-da-bi.vercel.app/api/health) responderam HTTP 404 com `X-Vercel-Error: NOT_FOUND`. O projeto local não tinha configuração de deploy nem entrada de função em api/. Esse resultado não identifica sozinho qual configuração falhou na conta. Verifique também se o domínio está vinculado ao deployment de produção correto.

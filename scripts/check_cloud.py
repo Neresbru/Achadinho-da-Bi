@@ -140,8 +140,36 @@ with client:
         assert post("integration", name="Shopee", action="Testar") == "Conectada"
         preview = post("lookup", url="https://shopee.com.br/product/123/456")
         preview.pop("notice")
-        offer = post("manual", data=preview)
+        offer = post("manual", receipt=preview.pop("receipt"), data=preview)
+        post("profile", data=dict(nome="Busca PG", markets=["Shopee"], ativo=True))
+        assert post("refresh", summary=True)["existing"] == 1
+        with patch.object(
+            affiliate,
+            "graphql",
+            return_value={
+                "productOfferV2": {
+                    "nodes": [
+                        dict(
+                            shopId=999,
+                            itemId=888,
+                            priceMin="13.90",
+                            productName="Busca agendada",
+                        )
+                    ]
+                }
+            },
+        ):
+            post("task", value=2, unit="Hora", start="2025-01-01T00:01", active=True)
+            assert (
+                client.get(
+                    "/api/cron",
+                    headers={"Authorization": "Bearer " + os.environ["CRON_SECRET"]},
+                ).json()["executed"]
+                == 1
+            )
+            assert post("refresh", summary=True)["existing"] == 1
     engine.dispose()
+    assert len([x for x in post("state")["products"] if x["externo"] == "999:888"]) == 1
     saved = next(x for x in post("state")["products"] if x["id"] == offer)
     assert (
         saved["externo"] == "123:456"

@@ -1,3 +1,4 @@
+from . import discovery
 from .scheduler import task, save_task
 from .operations import validate_rule, overview, operate
 import csv, io, json
@@ -56,8 +57,16 @@ class Hub:
             update(products).where(products.c.id == p["id"]).values(data=d, **kw)
         )
 
-    def save(self, raw, id=None, source="Manual", preview=False, seen=None):
+    def save(
+        self, raw, id=None, source="Manual", preview=False, seen=None, receipt=None
+    ):
         d, keys = parse(raw, self.demo, preview, self.c)
+        if (
+            d["marketplace"] == "Shopee"
+            and keys["external"]
+            and discovery.identity(d) == keys["external"]
+        ):
+            keys["name"] = "shopee:" + keys["external"]
         clauses = [
             products.c[k] == keys[k] for k in ["name", "url", "external"] if keys[k]
         ]
@@ -94,6 +103,16 @@ class Hub:
                 d["verificacao"] = ""
         else:
             id = uid()
+        if old.get("externo") and old.get("sync"):
+            require(
+                old["externo"] == d["externo"] and old["url"] == d["url"],
+                "Preserve a identidade do produto sincronizado.",
+            )
+        discovery.manual_meta(self, d, old, receipt)
+        d["marketing"] = "Pendente"
+        d["statusAt"] = now()
+        if d.get("original"):
+            d.pop("precoPendente", None)
         d.update(
             origem=old.get("origem", source),
             favorito=old.get("favorito", False),
@@ -193,13 +212,12 @@ class Hub:
         if state == "Pendente" and d.get("favorito"):
             d["favorito"] = False
             self.log("product_favorites", dict(ativo=False), id)
-        if state != "Aprovado":
-            d.pop("pronto", None)
+        if state != "Aprovado" and d.pop("pronto", None):
+            d["marketing"] = "Pendente"
         self.change(p, d, status=state)
         self.log("product_approvals", dict(estado=state, observacao=note), id)
 
     def search(self, profile=None, automatic=False):
-        from .operations import evaluate
 
         rules = [
             x
@@ -208,36 +226,7 @@ class Hub:
         ]
         if profile:
             require(rules, "Regra não encontrada.")
-        catalog = [dict(**r["data"], id=r["id"]) for r in self.catalog()]
-        if any(r["data"].get("ordem") == "Maior score" for r in rules):
-            history = {}
-            for x in self.get("product_prices"):
-                history.setdefault(x["product"], []).append(x["data"])
-            for p in catalog:
-                p["pontos"] = score(p, history.get(p["id"], []), self.cfg["pesos"])
-        origin = "Tarefa" if automatic else "Busca manual"
-        found = set()
-        for r in rules:
-            ids, missing = evaluate(r["data"], catalog)
-            found.update(ids)
-            self.log(
-                "search_executions",
-                dict(
-                    perfil=r["id"],
-                    nome=r["data"]["nome"],
-                    total=len(ids),
-                    faltantes=missing,
-                    origem=origin,
-                ),
-            )
-        count = len(found) if rules else len(catalog)
-        self.log(
-            "synchronization_jobs",
-            dict(
-                origem=origin + " • catálogo local", produtos=count, regras=len(rules)
-            ),
-        )
-        return count
+        return discovery.search(self, rules, automatic)
 
     def snapshot(self):
         out = dict(
@@ -247,10 +236,24 @@ class Hub:
             products=[],
             names=dict(self.c.execute(select(users.c.id, users.c.name)).all()),
         )
-        for key in "product_prices product_approvals affiliate_links marketing_versions marketing_assets campaigns publications search_profiles import_batches".split():
+        for key in "product_prices product_approvals affiliate_links marketing_versions marketing_contents marketing_assets campaigns publications search_profiles import_batches".split():
             out[key] = self.get(key)
         for p in self.catalog():
             d = p.pop("data")
+            d.setdefault("marketing", "Aprovado" if d.get("pronto") else "Pendente")
+            d["expira"] = min(
+                timestamp(d["verificacao"]) + self.cfg["horas"] * 3600
+                if d["verificacao"]
+                else 0,
+                timestamp(d["validade"]) if d.get("validade") else 10**12,
+            )
+            d["modeloMensagem"] = message("{texto}", d["afiliado"], self.demo)
+            d["divulgado"] = any(
+                x["product"] == p["id"]
+                and x["data"].get("versao") == d.get("pronto")
+                and d.get("pronto")
+                for x in out["publications"]
+            )
             prices = [
                 x["data"] for x in out["product_prices"] if x["product"] == p["id"]
             ]
@@ -287,6 +290,7 @@ class Hub:
                 r["id"]: r["data"] for r in rows(self.c, integrations)
             }
         out["externalScheduler"] = serverless
+        out["triggerSecret"] = len(os.getenv("CRON_SECRET", "")) >= 32
         out["task"] = task(self.c, self.space)
         overview(self, out)
         return out
@@ -375,12 +379,55 @@ class Hub:
             return operate(self, op, b)
         if op == "task":
             return save_task(self, b)
+        if op == "syncProduct":
+            return discovery.refresh(self, id)
+        if op in ("rejectAd", "reopenAd"):
+            p = self.product(id)
+            d = p["data"]
+            require(
+                p["revision"] == b["revision"] and b.get("version") == d.get("versao"),
+                "Atualize a oferta.",
+            )
+            state = "Reprovado" if op == "rejectAd" else "Pendente"
+            note = str(b.get("note", ""))[:500]
+            self.log(
+                "marketing_contents",
+                dict(
+                    estado=state,
+                    motivo=note,
+                    versao=d.get("versao"),
+                    canal=b.get("channel"),
+                    conteudo=message(b.get("text", ""), d["afiliado"], self.demo)
+                    if b.get("text")
+                    else "",
+                    imagem=d.get("imagem"),
+                ),
+                id,
+            )
+            d.update(
+                marketing=state,
+                motivo=note,
+                statusAt=now(),
+                responsavel=self.user["id"],
+            )
+            d.pop("pronto", None)
+            d["versao"] = uid()
+            if op == "reopenAd":
+                d.pop("rascunho", None)
+            self.change(p, d)
+            return
         if op == "prepare":
+            require(b.get("reviewed") is True, "Revise e aprove a publicidade.")
+
             p = self.product(id)
             require(
                 p["revision"] == b["revision"]
                 and p["data"].get("arte") == b.get("asset"),
                 "A oferta mudou. Atualize e revise.",
+            )
+            require(
+                b.get("previous") == p["data"].get("versao"),
+                "A versão mudou. Recarregue.",
             )
             if b.get("verified"):
                 self.marketing("verify", b)
@@ -712,6 +759,7 @@ class Hub:
         else:
             require(p["status"] == "Aprovado", "Aprovação do produto necessária.")
             if op == "generate":
+                require(b.get("revision", rev) == rev, "A oferta mudou. Atualize.")
                 tone = b["tone"]
                 options = [template(d, channel, tone, i) for i in range(3)]
                 origin = "Modelo local"
@@ -738,7 +786,13 @@ class Hub:
                                 cipher().decrypt(r["secret"].encode()).decode(),
                                 r["data"]["model"],
                                 json.dumps(
-                                    [channel, tone, options[i]], ensure_ascii=False
+                                    [
+                                        channel,
+                                        tone,
+                                        "Reescreva apenas a chamada inicial sem números, links, ofertas ou novas alegações. Retorne só uma linha.",
+                                        options[i].splitlines()[0],
+                                    ],
+                                    ensure_ascii=False,
                                 ),
                                 deadline=deadline,
                             )
@@ -748,18 +802,27 @@ class Hub:
                             len(set(options)) == 3,
                             "A IA repetiu opções. Use os modelos locais.",
                         )
-                        for text, base in zip(options, local):
+                        for text in options:
                             require(
                                 isinstance(text, str)
-                                and text.strip()
-                                and sorted(re.findall(r"\d+(?:[.,]\d+)*%?", text))
-                                == sorted(re.findall(r"\d+(?:[.,]\d+)*%?", base))
-                                and not re.search(r"https?://|www\.", text)
+                                and 2 <= len(text.strip()) <= 100
+                                and not re.search(
+                                    r"(?i)\d|[%$\n]|https?:|www\.|\.com|grátis|garantid|últim|estoque|desconto|cupom|frete|urgente",
+                                    text,
+                                )
                             )
+                        options = [
+                            head.strip() + "\n" + base.split("\n", 1)[1]
+                            for head, base in zip(options, local)
+                        ]
+                        require(len(set(options)) == 3)
                         origin = "OpenAI"
                     except (ValueError, KeyError, TypeError):
                         options = local
                 if b.get("withSource"):
+                    d["gerado"] = now()
+                    d["responsavel"] = self.user["id"]
+                    self.change(p, d)
                     return dict(options=options, origin=origin)
                 return options
             require(b.get("revision", rev) == rev, "Produto alterado. Recarregue.")
@@ -768,6 +831,7 @@ class Hub:
                 d["arte"] = picture(b["image"], self.c)
                 self.log("marketing_assets", dict(imagem=d["arte"], revision=rev), id)
                 d.pop("pronto", None)
+                d["marketing"] = "Pendente"
             elif op == "draft":
                 text = b["text"].strip()
                 require(
@@ -776,6 +840,9 @@ class Hub:
                         r"(?i)https?:|www\.|(?:\w+\.)+(?:com|br|to|net)\b", text
                     ),
                     "Informe texto sem links. O link correto será anexado automaticamente.",
+                )
+                d.update(
+                    marketing="Pendente", statusAt=now(), responsavel=self.user["id"]
                 )
                 d.pop("desatualizado", None)
                 d["rascunho"] = dict(
@@ -792,22 +859,53 @@ class Hub:
                 draft = d.get("rascunho", {})
                 require(draft.get("revision") == rev, "Salve um novo rascunho.")
                 require(b.get("version") == d["versao"], "Versão alterada. Recarregue.")
-                msg = (
-                    ("DEMONSTRAÇÃO\n" if self.demo else "")
-                    + draft["text"]
-                    + "\n\nPublicidade • Posso receber comissão pelo link de afiliado.\n"
-                    + d["afiliado"]
-                )
+                msg = message(draft["text"], d["afiliado"], self.demo)
                 if op == "approve":
+                    require(
+                        money(d["preco"]) in draft["text"]
+                        and (
+                            not d.get("original")
+                            or Decimal(d["original"]) <= Decimal(d["preco"])
+                            or money(d["original"]) in draft["text"]
+                        ),
+                        "Confira os preços no texto e gere novamente.",
+                    )
+                    require(
+                        self.demo or d.get("imagem"),
+                        "Inclua a imagem do produto antes de aprovar.",
+                    )
+                    require(
+                        d.get("marketing") != "Reprovado", "Reavalie a publicidade."
+                    )
                     d["pronto"] = d["versao"]
+                    d.update(
+                        marketing="Aprovado",
+                        statusAt=now(),
+                        responsavel=self.user["id"],
+                        mensagem=msg,
+                    )
                     self.log(
-                        "marketing_contents", dict(versao=d["versao"], conteudo=msg), id
+                        "marketing_contents",
+                        dict(
+                            estado="Aprovado",
+                            versao=d["versao"],
+                            conteudo=msg,
+                            imagem=d.get("imagem"),
+                            canal=draft["channel"],
+                            preco=d["preco"],
+                            original=d.get("original"),
+                            desconto=d["desconto"],
+                        ),
+                        id,
                     )
                 else:
                     require(d.get("pronto") == d["versao"], "Revise o conteúdo.")
                     require(
                         b.get("asset", d.get("arte")) == d.get("arte"),
                         "Arte alterada. Recarregue.",
+                    )
+                    require(
+                        d.get("mensagem") == msg, "Revalide a publicidade anterior."
                     )
                     if op == "share":
                         require(not self.demo, "Compartilhamento externo bloqueado.")
@@ -835,7 +933,7 @@ class Hub:
                             conteudo=msg,
                             link=d["afiliado"],
                             link_id=d["link"],
-                            imagem=d.get("arte"),
+                            imagem=d.get("imagem"),
                             versao=d["versao"],
                             status="Publicado",
                         ),

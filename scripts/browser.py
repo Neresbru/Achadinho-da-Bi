@@ -9,6 +9,24 @@ tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
 os.environ.update(HUB_DATA=tmp.name, DATABASE_URL="", HUB_HOSTS="127.0.0.1:18082")
 from backend.main import app, engine, migrate, account
 
+from fastapi.responses import Response
+
+release = 1
+
+
+@app.middleware("http")
+async def simulate_release(request, call_next):
+    if request.url.path == "/sw.js":
+        return Response(
+            Path("frontend/dist/sw.js").read_text(encoding="utf8")
+            + "\n//"
+            + str(release),
+            media_type="application/javascript",
+            headers={"Cache-Control": "no-store"},
+        )
+    return await call_next(request)
+
+
 migrate()
 with engine.begin() as c:
     account(c, "tester", "Teste-local-042", "Administrador")
@@ -34,6 +52,9 @@ with sync_playwright() as a:
     page.add_init_script(
         "Object.defineProperty(navigator,'clipboard',{value:{writeText:async t=>window.copied=t}})"
     )
+    page.add_init_script(
+        "Object.defineProperty(navigator,'canShare',{value:d=>!!d.files[0]&&!!d.text});Object.defineProperty(navigator,'share',{value:async d=>{if(d.files[0].size)window.shared=d.text}})"
+    )
     page.goto("http://127.0.0.1:18082")
 
     def click(name):
@@ -50,11 +71,20 @@ with sync_playwright() as a:
             assert width <= w, (name, w, width)
         print(name, "OK")
 
+    page.evaluate("navigator.serviceWorker.ready.then(()=>true)")
+    page.reload()
+    release = 2
+    page.evaluate("navigator.serviceWorker.ready.then(r=>r.update()).then(()=>true)")
+    page.locator(".updateApp").wait_for(timeout=12000)
+    page.locator(".updateApp").click()
+    page.wait_for_load_state()
+    assert page.evaluate("caches.keys()") == []
+    print("Atualização de PWA local OK")
     sizes("Login")
     fill("Usuário", "tester")
     page.locator("[name=password]").fill("Teste-local-042")
     click("Entrar")
-    page.get_by_text("Encontradas hoje").wait_for()
+    page.get_by_text("Novas ofertas hoje").wait_for()
     sizes("Home")
     click("Novo Marketing")
     sizes("Novo Marketing")
@@ -107,17 +137,20 @@ with sync_playwright() as a:
     page.get_by_text("Link de afiliado · Confirmado").wait_for()
     click("Gerar marketing")
     click("Opção 2")
+    page.get_by_text("Editar texto", exact=False).first.click()
     page.locator("textarea:visible").first.press("End")
     page.locator("textarea:visible").first.press_sequentially("!")
-    page.get_by_text("Imagem promocional", exact=True).click()
+    page.get_by_text("Personalizar publicidade", exact=True).click()
     click("Salvar arte")
     page.locator('img[alt="Arte salva"]').wait_for()
     sizes("Editor")
     page.get_by_text("Conferi o preço", exact=False).click()
     page.get_by_text("Revisei o texto", exact=False).click()
-    click("Copiar marketing")
+    click("Aprovar marketing")
+    sizes("Histórico aprovado")
+    click("Copiar publicidade")
     for _ in range(50):
-        if page.evaluate("Boolean(window.copied?.endsWith('x=123&y=4'))"):
+        if page.evaluate("Boolean(window.copied?.includes('x=123&y=4'))"):
             break
         page.wait_for_timeout(80)
     else:
@@ -129,8 +162,10 @@ with sync_playwright() as a:
         )
 
     assert not state()["publications"]
-    page.get_by_text("Outras ações").click()
-    click("Marcar como divulgado")
+    click("Compartilhar com imagem")
+    assert page.evaluate("window.shared===window.copied")
+    assert not state()["publications"]
+    click("Registrar divulgação")
     page.get_by_role("alert").filter(has_text="Publicação registrada. ×").wait_for()
     page.wait_for_timeout(400)
     assert len(state()["publications"]) == 1
@@ -173,7 +208,7 @@ with sync_playwright() as a:
     click("Instagram")
     click("Gerar marketing")
     click("Opção 3")
-    assert "#achadinhos" in page.locator("textarea:visible").first.input_value()
+    assert "#achadinhos" in page.locator(".adPreview").first.inner_text()
     click("Regras")
     click("Nova regra")
     fill("Nome da regra", "Até 200")
@@ -184,7 +219,7 @@ with sync_playwright() as a:
     click("Salvar regra")
     page.get_by_text("Gerenciar regra").click()
     click("Executar agora")
-    page.get_by_text("1 ofertas no catálogo local.", exact=False).wait_for()
+    page.get_by_text("Sem sincronização externa", exact=False).first.wait_for()
     click("Tarefa")
     sizes("Tarefa")
     fill("Valor", "1")
@@ -192,7 +227,7 @@ with sync_playwright() as a:
     fill("Data de início", "2025-01-01T08:30")
     click("Salvar tarefa")
     page.get_by_text("Última busca", exact=False).wait_for(timeout=16000)
-    assert state()["task"]["last"]["total"] == 1
+    assert state()["task"]["last"]["total"] == 0
     page.get_by_label("Tarefa ativa").uncheck()
     click("Salvar tarefa")
     page.get_by_text("Pausada", exact=True).wait_for()
@@ -205,7 +240,7 @@ with sync_playwright() as a:
     page.get_by_text("Fone teste").first.wait_for()
     click("Pendentes")
     click("Buscar agora")
-    page.get_by_text("2 ofertas encontradas", exact=False).wait_for()
+    page.get_by_text("Sem sincronização externa", exact=False).first.wait_for()
     click("Acompanhar")
     click("Acompanhando")
     page.get_by_text("Fone teste").first.wait_for()
@@ -219,14 +254,13 @@ with sync_playwright() as a:
     click("Telegram")
     click("Gerar marketing")
     click("Opção 1")
-    assert "Loja: Shopee" in page.locator("textarea:visible").first.input_value()
+    assert "Por R$" in page.locator(".adPreview").first.inner_text()
     sizes("Criar Marketing")
     click("Integrações")
     sizes("Integrações")
     click("Administração")
     for item in [
         "Minha conta",
-        "Histórico de marketing",
         "Usuários",
         "Configurações gerais",
         "Logs",
@@ -270,8 +304,8 @@ with sync_playwright() as a:
     click("Administração")
     click("Voltar ao real")
     click("Administração")
-    page.locator("main select").first.select_option("Histórico de marketing")
-    page.get_by_text("1 registros").wait_for()
+    click("Histórico de Marketing")
+    page.get_by_text("2 registros").wait_for()
     print("reinício OK")
     browser.close()
 server.should_exit = True

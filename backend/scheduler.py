@@ -101,9 +101,12 @@ def tick(space, clock=None):
             hub = Hub(c, dict(user), space)
             try:
                 with c.begin_nested():
-                    result["total"] = hub.search(automatic=True)
+                    summary = hub.search(automatic=True)
+                    result.update(summary)
+                    if summary["errors"]:
+                        result["error"] = " • ".join(summary["errors"])
             except Exception:
-                result["error"] = "Falha na busca local. Confira as regras."
+                result["error"] = "Falha na busca. Confira as regras."
                 hub.log(
                     "synchronization_jobs",
                     dict(origem="Tarefa", resultado=result["error"]),

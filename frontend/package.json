@@ -5,7 +5,7 @@
   "main": "index.js",
   "scripts": {
     "test": "tsc --noEmit --target es2022 --module esnext --moduleResolution bundler --jsx react-jsx --skipLibCheck src/main.tsx src/types.d.ts",
-    "build": "vite build"
+    "build": "vite build && node release.mjs"
   },
   "keywords": [],
   "author": "",

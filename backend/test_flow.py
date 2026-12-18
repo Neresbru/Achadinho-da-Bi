@@ -23,6 +23,7 @@ def test_flow():
     call("login", name="admin", password="senha-teste-123")
     raw = dict(
         nome="Teste",
+        imagem="https://example.org/test.png",
         marketplace="Shopee",
         preco="19,99",
         original="30",
@@ -41,7 +42,7 @@ def test_flow():
     call("confirm", id=id)
     call("verify", id=id)
     call("approve", id=id, version=v)
-    assert call("share", id=id, version=v).endswith(raw["afiliado"])
+    assert call("share", id=id, version=v).count(raw["afiliado"]) == 1
     assert not call("state")["publications"]
     call("publish", id=id, version=v)
     engine.dispose()
@@ -166,6 +167,7 @@ def test_single_editor():
     raw = call("lookup", url="https://shopee.com.br/p/test?ref=34")
     raw.update(
         nome="Relógio operacional",
+        imagem="https://example.org/test.png",
         preco="80",
         original="100",
         disponibilidade="Disponível",
@@ -175,7 +177,12 @@ def test_single_editor():
     texts = call("generate", id=pid, tone="Objetivo", channel="Instagram Feed")
     assert len(set(texts)) == 3
     data = dict(
-        id=pid, text=texts[0], channel="Instagram Feed", verified=True, revision=1
+        id=pid,
+        reviewed=True,
+        text=texts[0],
+        channel="Instagram Feed",
+        verified=True,
+        revision=1,
     )
     call("prepare", 400, **data)
     link = "https://s.shopee.com.br/abc?aff=a%2Bb&b=1"
@@ -183,7 +190,7 @@ def test_single_editor():
     call("prepare", 400, **data)
     data["revision"] = 2
     prepared = call("prepare", **data)
-    assert prepared["message"].endswith(link)
+    assert prepared["message"].count(link) == 1
     call("copied", id=pid, version=prepared["version"])
     s = call("state")
     assert not any(x["product"] == pid for x in s["publications"])
@@ -330,9 +337,15 @@ def test_affiliate_flow(monkeypatch):
     data = call("lookup", url=raw)
     assert data.pop("notice") and data.pop("afiliado") == node["offerLink"]
     assert (
-        "original" not in data and data["preco"] == "19.90" and data["vendas"] == "75"
+        "original" not in data
+        and data["preco"] == "19.90"
+        and data.pop("vendas_api") == "75"
     )
-    pid = call("manual", data=dict(data, disponibilidade="Disponível"))
+    pid = call(
+        "manual",
+        receipt=data.pop("receipt"),
+        data=dict(data, disponibilidade="Disponível"),
+    )
     assert call("lookup", url=short) == dict(id=pid)
     p = next(x for x in call("state")["products"] if x["id"] == pid)
     assert p["desconto"] == 20
@@ -403,3 +416,212 @@ def test_short_pinned_transport(monkeypatch):
     ):
         with pytest.raises(a.AffiliateError):
             a.resolve(raw)
+
+
+def test_discovery_and_history(monkeypatch):
+    from . import affiliate
+    from .scheduler import tick
+    from .domain import timestamp
+
+    call("login", name="admin", password="senha-teste-123")
+    call("integration", name="Shopee", action="Salvar", appId="555", secret="fixture")
+    requests = []
+    offer = dict(
+        shopId=222,
+        itemId=333,
+        productName="Caneca artesanal",
+        priceMin="20.00",
+        priceMax="88",
+        sales=18,
+        priceDiscountRate=20,
+        ratingStar="4.8",
+        productCatIds=[12],
+        imageUrl="https://example.org/fixture.png",
+        offerLink="https://s.shopee.com.br/fixture",
+    )
+
+    def graph(credentials, query):
+        requests.append(query)
+        return {"productOfferV2": {"nodes": [offer, dict(offer, itemId=334, sales=2)]}}
+
+    monkeypatch.setattr(affiliate, "graphql", graph)
+    rule = dict(
+        nome="Canecas",
+        q="Caneca",
+        categoryId="12",
+        categoria="Cozinha",
+        markets=["Shopee"],
+        ativo=True,
+        minSales=10,
+        maxSales=20,
+        nota=4,
+        min=10,
+        max=40,
+        desconto=10,
+    )
+    rid = call("profile", data=rule)
+    call("profile", data=dict(rule, nome="Louças"))
+    r = call("refresh", summary=True)
+    assert (
+        r["new"] == 1
+        and r["repeated"] == 1
+        and r["discarded"] == 2
+        and r["returned"] == 4
+    ), r
+    assert 'keyword: "Caneca"' in requests[0] and "productCatId: 12" in requests[0]
+
+    def current():
+        return next(p for p in call("state")["products"] if p["externo"] == "222:333")
+
+    p = current()
+    assert (
+        p["original"] is None
+        and p["vendas_api"] == 18
+        and p["status"] == "Pendente"
+        and p["marketing"] == "Pendente"
+    )
+    pid = p["id"]
+    call("decide", ids=[pid], status="Rejeitado")
+    assert call("execute", id=rid, summary=True)["existing"] == 1
+    assert current()["status"] == "Rejeitado"
+    call("profile", id=rid, data=dict(rule, metrica="Acumuladas"))
+    assert call("execute", id=rid, summary=True)["total"] == 0
+    from .domain import Product
+
+    manual = {k: p[k] for k in Product.model_fields if k in p}
+    call("save", id=pid, data=dict(manual, disponibilidade="Disponível"))
+    p = current()
+    call("decide", ids=[pid], status="Aprovado")
+    call(
+        "link",
+        id=pid,
+        revision=p["revision"],
+        conta="Teste",
+        afiliado="https://s.shopee.com.br/meulink",
+    )
+    p = current()
+    opts = call(
+        "generate", id=pid, tone="Objetivo", channel="WhatsApp", withSource=True
+    )["options"]
+    assert len(set(opts)) == 3 and all("88" not in t for t in opts)
+    approved = call(
+        "prepare",
+        id=pid,
+        text=opts[0],
+        verified=True,
+        reviewed=True,
+        revision=p["revision"],
+    )
+    assert current()["marketing"] == "Aprovado" and not current()["divulgado"]
+    assert approved["message"].count("https://s.shopee.com.br/meulink") == 1
+    call("publish", id=pid, version=approved["version"])
+    assert current()["divulgado"]
+    call("reopenAd", id=pid, version=approved["version"], revision=p["revision"])
+    call(
+        "rejectAd",
+        id=pid,
+        version=current()["versao"],
+        revision=p["revision"],
+        note="revisar",
+    )
+    assert current()["marketing"] == "Reprovado" and current()["status"] == "Aprovado"
+    assert any(
+        x["data"].get("conteudo") == approved["message"]
+        for x in call("state")["marketing_contents"]
+    )
+    offer.update(priceMin="16.00", sales=17)
+    call("syncProduct", id=pid)
+    assert current()["preco"] == "16.00" and current()["afiliado"].endswith("meulink")
+    start = "2035-01-01T12:00"
+    call("task", start=start, value=1, unit="Hora", active=True)
+    assert tick("real", int(timestamp(start)))["existing"] == 1
+    assert tick("real", int(timestamp(start))) is None
+
+
+def test_sales_and_missing_original(monkeypatch):
+    from . import affiliate
+
+    rates.clear()
+    rates.clear()
+    call("login", name="admin", password="senha-teste-123")
+    call("integration", name="Shopee", action="Salvar", appId="555", secret="fixture")
+    n = dict(
+        shopId=22,
+        itemId=334,
+        productName="Carrinho",
+        priceMin="80.00",
+        priceMax="150",
+        sales=6,
+        priceDiscountRate=20,
+    )
+    monkeypatch.setattr(
+        affiliate, "graphql", lambda *args: {"productOfferV2": {"nodes": [n]}}
+    )
+    data = call("lookup", url="https://shopee.com.br/product/22/334")
+    assert "original" not in data
+    token = data.pop("receipt")
+    data.pop("notice")
+    data.pop("vendas_api")
+    pid = call(
+        "manual",
+        receipt=token,
+        data=dict(
+            data, original="100", vendas_publicas="2 mil+", disponibilidade="Disponível"
+        ),
+    )
+
+    def product():
+        return next(p for p in call("state")["products"] if p["id"] == pid)
+
+    call("syncProduct", id=pid)
+    assert (
+        product()["original"] == "100"
+        and product()["vendas_publicas"] == "2 mil+"
+        and product()["acumuladas"] is None
+    )
+    n.update(priceMin="78.00", sales=7)
+    call("syncProduct", id=pid)
+    assert (
+        product()["original"] is None
+        and product()["precoPendente"] == "100"
+        and product()["vendas_api"] == 7
+    )
+
+
+def test_pagination_and_rate_limit(monkeypatch):
+    from . import affiliate
+
+    rates.clear()
+    call("login", name="admin", password="senha-teste-123")
+    call("integration", name="Shopee", action="Salvar", appId="555", secret="fixture")
+    rid = call(
+        "profile",
+        data=dict(
+            nome="Páginas", q="Caneca", markets=["Shopee"], ativo=False, limite=18
+        ),
+    )
+    queries = []
+
+    def graph(credentials, query):
+        queries.append(query)
+        start = 100 if len(queries) == 1 else 115
+        return {
+            "productOfferV2": {
+                "nodes": [
+                    dict(shopId=555, itemId=i, productName="Caneca", priceMin="50.50")
+                    for i in range(start, start + 15)
+                ]
+            }
+        }
+
+    monkeypatch.setattr(affiliate, "graphql", graph)
+    result = call("execute", id=rid, summary=True)
+    assert result["new"] == 18 and result["discarded"] == 12 and "page: 2" in queries[1]
+
+    def limit(*args):
+        raise affiliate.RateLimit(affiliate.OFFLINE)
+
+    monkeypatch.setattr(affiliate, "graphql", limit)
+    result = call("execute", id=rid, summary=True)
+    assert not result["externa"] and "Limite da Shopee" in result["errors"][0]
+    call("lookup", 400, url="https://shopee.com.br/verify/traffic")

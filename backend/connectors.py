@@ -38,7 +38,13 @@ class BaseMarketplaceConnector:
 
 
 class ShopeeConnector(BaseMarketplaceConnector):
-    supported = ("test_connection", "get_product_details", "generate_affiliate_link")
+    supported = (
+        "test_connection",
+        "search_products",
+        "get_product_details",
+        "generate_affiliate_link",
+    )
+    search_products = staticmethod(affiliate.search)
     get_product_details = staticmethod(affiliate.details)
     generate_affiliate_link = staticmethod(affiliate.short_link)
 

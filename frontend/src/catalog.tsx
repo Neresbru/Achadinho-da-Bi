@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import {
   Fields,
+  summary,
   filters,
   fields,
   columns,
@@ -96,6 +97,12 @@ export function ProductForm({ p, mut, marketing, onDone }: any) {
       ]),
     ),
   );
+  const [correct, allow] = useState(false);
+  const locked = p?.receipt
+    ? Object.keys(p).filter((k) => p[k] != null && p[k] !== "")
+    : p?.sync
+      ? ["url", "externo", ...(correct ? [] : p.apiFields || [])]
+      : [];
   const primary = [
     "marketplace",
     "nome",
@@ -112,15 +119,30 @@ export function ProductForm({ p, mut, marketing, onDone }: any) {
     const id = await mut(marketing ? "manual" : "save", {
       id: p?.id,
       data,
+      receipt: p?.receipt,
       revision: p?.revision,
     });
     onDone(id);
   };
   return (
     <div className="stack">
+      {p?.sync && (
+        <label>
+          <input
+            type="checkbox"
+            checked={correct}
+            onChange={(e) => allow(e.target.checked)}
+          />
+          Corrigir campos da API e preservar as correções em futuras consultas
+        </label>
+      )}
       <Fields
+        locked={locked}
         schema={schema(
-          primary.filter((k) => !p?.marketplace || k !== "marketplace"),
+          primary.filter(
+            (k) =>
+              (!p?.marketplace || k !== "marketplace") && !locked.includes(k),
+          ),
         )}
         d={d}
         set={set}
@@ -131,6 +153,7 @@ export function ProductForm({ p, mut, marketing, onDone }: any) {
           Enviar imagem
           <input
             type="file"
+            disabled={locked.includes("imagem")}
             accept="image/png,image/jpeg,image/webp"
             onChange={async (e) =>
               set({ ...d, imagem: await fileData(e.target.files![0]) })
@@ -139,6 +162,7 @@ export function ProductForm({ p, mut, marketing, onDone }: any) {
         </label>
         {d.imagem && <Thumb p={d} />}
         <Fields
+          locked={locked}
           schema={schema(
             Object.keys(fields).filter(
               (k) =>
@@ -177,11 +201,16 @@ export function ProductSummary({ p }: any) {
         </div>
         <small>
           {p.nota != null && "★ " + p.nota + " · "}
-          {p.vendas != null && p.vendas + " vendas · "}
+          {p.vendas_api != null &&
+            "API " + p.vendas_api + " vendas (período não confirmado) · "}
+          {p.acumuladas != null && p.acumuladas + " acumuladas · "}
+          {p.vendas_publicas && "Loja " + p.vendas_publicas + " · "}
+          {p.vendas != null && "Cadastro " + p.vendas + " vendas · "}
           {p.disponibilidade}
         </small>
         <small>
-          {date(p.updated)} · {p.origem}
+          {p.origem} {p.sync && " · Shopee " + date(p.sync)}
+          {p.manualAt && " · Manual " + date(p.manualAt)}
         </small>
       </div>
     </div>
@@ -228,14 +257,21 @@ export function Offers(props: any) {
     [compact, list] = useState(false);
   const rules = s.search_profiles.filter((x: any) => x.data.ativo);
   const all = s.products.filter((p: any) =>
-    tab === "Hoje"
-      ? date(p.created, false) === date(Date.now() / 1000, false)
-      : tab === "Acompanhando"
-        ? watching(p)
-        : tab === "Todas" || situation(p) === tab,
+    tab === "Novas"
+      ? p.origem === "Automática" &&
+        date(p.created, false) === date(Date.now() / 1000, false)
+      : tab === "Hoje"
+        ? date(p.created, false) === date(Date.now() / 1000, false)
+        : tab === "Acompanhando"
+          ? watching(p)
+          : tab === "Todas" || situation(p) === tab,
   );
   const subset = all.filter(
-    (p: any) => tab !== "Pendentes" || f.todas || pendingByRule(s, p),
+    (p: any) =>
+      tab !== "Pendentes" ||
+      f.todas ||
+      p.origem === "Automática" ||
+      pendingByRule(s, p),
   );
   const contains = (x: string, y: string) =>
     !y || (x || "").toLowerCase().includes(y.toLowerCase());
@@ -326,6 +362,7 @@ export function Offers(props: any) {
           ← Ofertas
         </button>
         <ProductSummary p={p} />
+        <SyncProduct {...props} p={p} />
         {actions(p)}
         <p>{p.descricao}</p>
         {p.url && s.space === "real" && (
@@ -394,20 +431,14 @@ export function Offers(props: any) {
           />
           <button
             onClick={async () => {
-              const n = await mut("refresh");
-              tell(
-                n +
-                  (n === 1 ? " oferta encontrada" : " ofertas encontradas") +
-                  " • catálogo local" +
-                  (rules.length ? "" : " sem regras ativas"),
-              );
+              tell(summary(await mut("refresh", { summary: true })));
             }}
           >
             Buscar agora
           </button>
         </div>
         <div className="tabs">
-          {["Pendentes", "Acompanhando", "Reprovadas"].map((k) => (
+          {["Pendentes", "Acompanhando", "Aprovadas", "Reprovadas"].map((k) => (
             <button
               key={k}
               aria-pressed={tab === k}
@@ -553,6 +584,55 @@ export function Offers(props: any) {
       )}
       {ps.length > limit && (
         <button onClick={() => more(limit + 12)}>Ver mais</button>
+      )}
+    </>
+  );
+}
+
+export function SyncProduct({ p, s, mut, tell }: any) {
+  if (s.space !== "real" || p.marketplace !== "Shopee") return null;
+  return (
+    <>
+      <button
+        onClick={async () => tell(await mut("syncProduct", { id: p.id }))}
+      >
+        Atualizar dados do produto
+      </button>
+      {p.precoPendente && (
+        <p className="warn">
+          Preço original anterior de {money(p.precoPendente)} aguardando
+          reconfirmação.
+        </p>
+      )}
+      {p.sync && (
+        <details>
+          <summary>Fontes e conferência</summary>
+          {p.apiSnapshot && (
+            <details>
+              <summary>Dados da API sem credenciais</summary>
+              <pre style={{ whiteSpace: "pre-wrap" }}>
+                {JSON.stringify(p.apiSnapshot, null, 2)}
+              </pre>
+            </details>
+          )}
+          {Object.entries(p.dates || {}).map(([key, v]: any) => (
+            <small key={key}>
+              {key} · conferência manual em {date(v)}
+            </small>
+          ))}
+          <p>
+            {p.fonte} · {date(p.sync)} · preço mínimo {money(p.apiPrice)} ·
+            desconto {p.apiDiscount != null ? p.apiDiscount + "%" : "ausente"} ·
+            vendas {p.vendas_api ?? "ausentes"}
+          </p>
+          <p>
+            Preço original, estoque, avaliações em quantidade e acumulado exigem
+            conferência manual. O período das vendas da API não foi confirmado.
+          </p>
+          {p.correcoes?.length > 0 && (
+            <small>Correções preservadas • {p.correcoes.join(", ")}</small>
+          )}
+        </details>
       )}
     </>
   );

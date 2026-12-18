@@ -33,12 +33,39 @@ O estado mostrado em Integrações reflete o último teste explícito. Repita o 
 - A busca usa productOfferV2 por itemId e confere shopId e itemId na resposta. A ausência de oferta elegível não comprova falta de estoque. Revise nome, imagem, preço mínimo entre variantes, desconto, IDs de categoria, avaliação e vendas. O preço máximo de uma variante não é preço original. Ao informar preço original, o desconto calculado pelos preços prevalece.
 - Complete manualmente preço original, descrição, disponibilidade, cupom e demais informações ausentes. Confira a variante antes de aprovar. Os dados adicionais ficam em **Foto e informações adicionais**.
 - Um link curto colado ou com indicação de rastreamento é mantido como candidato e precisa ser conferido. Um link curto comum pode não atribuir comissão. Confira a conta e substitua manualmente se necessário. Para uma página comum, o sistema aproveita offerLink quando fornecido. Se o campo estiver vazio e o teste tiver passado, **Gerar link Shopee** solicita generateShortLink para a página canônica do produto aprovado. A operação não substitui vínculo salvo. Confirme o apelido e o link antes de compartilhar.
-- Selecione a rede e gere três textos. A OpenAI ativa recebe os textos base para reescrita. Falha, repetição, link ou divergência dos números verificados acionam os modelos locais. A IA não preenche o cadastro. Revise sempre o texto e os dados antes de compartilhar.
-- O escopo é a busca individual. Não há varredura de catálogo, consulta de estoque em tempo real ou sincronização de comissões.
+- Selecione a rede e gere três textos. A OpenAI ativa recebe apenas a chamada para reescrita. O servidor mantém os fatos do produto e anexa o link. Falha ou saída inválida aciona os modelos locais. A IA não preenche o cadastro. Revise sempre o texto e os dados antes de compartilhar.
+- Para recarregar o produto, use Atualizar dados do produto. A sincronização preserva o link salvo e as decisões da oferta. Não há consulta independente de estoque ou comissões.
+
+## Busca por regras e tarefa
+
+O conector usa o mesmo POST GraphQL assinado para consulta individual e por regra. Para descoberta usa keyword, productCatId, page e limit, conforme o [exemplo público de implementação](https://github.com/PedroGuilhermeSilv/mcp-shopee/blob/main/src/infrastructure/shopee/client.py). O contrato e os limites específicos da conta ainda exigem confirmação no portal autenticado. Nenhuma chave está no frontend.
+
+Associe o nome comercial ao ID oficial em cada regra. Consulte os IDs no cadastro de uma oferta previamente identificada ou no portal do programa. Sem o ID, não é seguro comparar o texto comercial com uma lista de números. A regra informa que falta o mapeamento. Preço, avaliação, desconto, vendas, cupom, disponibilidade e exclusões são conferidos localmente. A palavra-chave também é conferida no texto retornado. Critérios vazios não restringem. Se uma regra exige um campo ausente, o produto pode ser descartado.
+
+O limite padrão é 30 por regra. O aplicativo aceita de 1 a 100 e pede páginas de até 15 resultados, com até dez chamadas por execução, pausa entre páginas e interrupção por limite do provedor. Esses valores são do aplicativo. Os filtros podem reduzir o total. Uma mesma oferta pode aparecer nos retornos de duas regras e conta apenas uma vez no total de produtos persistidos. A identificação usa marketplace, loja e item. O resultado externo não é substituído por uma filtragem local em caso de falha.
+
+## Integridade e conferência do anúncio
+
+Em 18/12/2026, a [página pública do helicóptero](https://shopee.com.br/Helic%C3%B3ptero-De-Controle-Remoto-Recarreg%C3%A1vel-Infantil-Brinquedo-i.322012311.21452818225) mostrou R$ 97,14 antes da promoção, R$ 57,00 na oferta e 41% de desconto. A consulta pública foi pontual para conferência, sem coletor de HTML no sistema. A loja é 322012311 e o item é 21452818225. O texto público consultado não mostrou a contagem de vendas do item. A nota da loja não corresponde à nota do produto.
+
+| Campo | Uso e origem |
+|---|---|
+| priceMin | Preço mínimo atual da oferta. Confira a variante. |
+| original | Preenchimento manual após conferência. Não usamos priceMax nem cálculo reverso sobre desconto arredondado. Se preço mudar ou desconto conflitar, o original anterior fica pendente de reconfirmação e sai da publicidade. |
+| priceDiscountRate | Percentual da API. Quando há preço original, os dois preços conferidos determinam o desconto do cadastro. O valor retornado continua visível separadamente. |
+| sales | Vendas da API, com hora da consulta. Não foi confirmada a janela temporal nem a equivalência ao acumulado da página. Os 54 informados pelo usuário não foram reproduzidos com autenticação. |
+| acumuladas | Número exato informado manualmente com base em evidência do acumulado. |
+| vendas_publicas | Texto literal da vitrine, inclusive aproximações como 2 mil+. A alegação de mais de duas mil vendas segue sem confirmação independente. |
+| vendas | Campo de cadastro anterior. A origem histórica pode ser ambígua, portanto o sistema não o converte automaticamente para outra métrica. |
+| ratingStar, productCatIds | Avaliação do item e identificadores de categoria. Quantidade de avaliações e estoque continuam sujeitos à conferência manual. |
+
+Em Regras escolha API, Acumuladas ou Cadastro para as vendas Shopee. Os filtros ignoram aproximações e rejeitam itens sem a métrica exigida. Abra **Fontes e conferência → Dados da API sem credenciais** após atualizar o produto para comparar os campos normalizados com a mesma variante, data, conta e condições da loja. A amostra não inclui cabeçalhos, assinatura, segredo ou link rastreável. A última sincronização é a última consulta efetiva gravada, mesmo se uma tentativa posterior falhar. O erro da nova tentativa é exibido. Dados manuais e correções são identificados separadamente.
+
+Não foi identificada fonte autorizada de afiliados que garanta preço anterior, acumulado, período de sales ou estoque para qualquer anúncio. A documentação autenticada e a resposta real da conta continuam necessárias. Não usamos APIs privadas da vitrine, endpoints de vendedor sem permissão ou estimativas.
 
 ## Validação
 
-- Nove testes passaram com python -m pytest -q. Cobrem identificação, assinatura sobre os bytes enviados, redirecionamentos, IPs privados, autenticação, falta de oferta, vínculos, geração e permissões. Os retornos autenticados são simulados.
+- Doze testes passaram com python -m pytest -q. Cobrem identificação, assinatura sobre os bytes enviados, redirecionamentos, IPs privados, autenticação, falta de oferta, vínculos, geração e permissões. Os retornos autenticados são simulados.
 - npm test e npm run build passaram. O teste scripts/browser.py passou no Edge com preenchimento simulado, edição manual, marketing e reinício. O Vite emitiu avisos sobre diretivas do lucide-react e o pytest avisou sobre a futura mudança do cliente de testes Starlette.
 - scripts/check_cloud.py passou em PostgreSQL temporário com TLS. A oferta de teste persistiu após renovar a conexão, com identificador, desconto e link sem confirmação automática. Também passaram importação, recriptografia, autenticação, rotas e permissões.
 - O build local vercel build --prod em cópia isolada terminou com código zero. O mapa da Function Python inclui backend/affiliate.py. Não houve deploy nem acesso ao Neon de produção.

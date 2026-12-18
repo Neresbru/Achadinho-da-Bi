@@ -5,18 +5,23 @@ from urllib.parse import urljoin, urlsplit, parse_qs
 import httpx
 
 OFFLINE = "Serviço indisponível"
+
 INVALID = "Credenciais inválidas"
 PENDING = "Aguardando autorização"
 UNSUPPORTED = "Operação não suportada"
 MISSING = "Não configurada"
 CONNECTED = "Conectada"
-OFFER_FIELDS = "shopId itemId productName imageUrl priceMin priceMax priceDiscountRate productCatIds ratingStar sales offerLink"
+OFFER_FIELDS = "shopId itemId productName imageUrl priceMin priceDiscountRate productCatIds ratingStar sales offerLink"
 SHORT = {"s.shopee.com.br", "shope.ee"}
 FULL = {"shopee.com.br", "www.shopee.com.br", "m.shopee.com.br"}
 
 
 class AffiliateError(ValueError):
     """Only safe, local messages may reach logs or the browser."""
+
+
+class RateLimit(AffiliateError):
+    """Stop this batch when the provider requests backoff."""
 
 
 def shopee_url(raw):
@@ -86,6 +91,12 @@ def resolve(raw):
     for _ in range(4):
         u = shopee_url(raw)
         if u.hostname in FULL:
+            if re.search(
+                r"/(?:verify|captcha|traffic|buyer/login)(?:/|$)", u.path, re.I
+            ):
+                raise AffiliateError(
+                    "Verificação de tráfego. Abra o anúncio no aplicativo e use Compartilhar para copiar o link."
+                )
             if u.path == "/an_redir":
                 origins = parse_qs(u.query).get("origin_link", [])
                 if len(origins) == 1:
@@ -125,6 +136,8 @@ def graphql(credentials, query):
             trust_env=False,
             follow_redirects=False,
         )
+        if response.status_code == 429:
+            raise RateLimit(OFFLINE)
         if response.status_code == 401:
             raise AffiliateError(INVALID)
         if response.status_code == 403:
@@ -135,6 +148,8 @@ def graphql(credentials, query):
         if result.get("errors"):
             err = result["errors"][0]
             msg = str(err).lower()
+            if "rate limit" in msg or "too many requests" in msg:
+                raise RateLimit(OFFLINE)
             if any(
                 s in msg
                 for s in (
@@ -209,34 +224,7 @@ def details(credentials, pair):
     for n in nodes:
         if (str(n.get("shopId")), str(n["itemId"])) != pair:
             continue
-        product = {
-            "externo": shop + ":" + item,
-            "nome": n.get("productName") or "",
-            "notice": "Oferta Shopee. Confirme a variante, o preço e o estoque antes de divulgar.",
-        }
-        for field, key in [
-            ("priceMin", "preco"),
-            ("priceDiscountRate", "desconto_informado"),
-            ("ratingStar", "nota"),
-            ("sales", "vendas"),
-        ]:
-            value = str(n.get(field))
-            if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", value):
-                product[key] = value
-        if isinstance(n.get("productCatIds"), list) and n["productCatIds"]:
-            product["categoria"] = "Shopee ID " + " / ".join(
-                map(str, n["productCatIds"])
-            )
-        if isinstance(n.get("imageUrl"), str) and n["imageUrl"].startswith("https://"):
-            product["imagem"] = n["imageUrl"]
-        if n.get("offerLink"):
-            try:
-                shopee_url(n["offerLink"])
-            except AffiliateError:
-                pass
-            else:
-                product["afiliado"] = n["offerLink"]
-        return product
+        return normalize(n)
     raise AffiliateError(
         "Nenhuma oferta elegível para este produto. Confira o link ou preencha manualmente."
     )
@@ -257,3 +245,53 @@ def short_link(credentials, raw):
     value = node.get("shortLink") if isinstance(node, dict) else None
     shopee_url(value)
     return value
+
+
+def normalize(n):
+    shop, item = str(n.get("shopId")), str(n.get("itemId"))
+    if not all(re.fullmatch("[1-9][0-9]{0,18}", v) for v in (shop, item)):
+        raise AffiliateError("Identificador inválido")
+    product = {
+        "externo": shop + ":" + item,
+        "nome": n.get("productName") or "",
+        "notice": "Oferta Shopee. Confirme a variante, o preço e o estoque antes de divulgar.",
+    }
+    for field, key in [
+        ("priceMin", "preco"),
+        ("priceDiscountRate", "desconto_informado"),
+        ("ratingStar", "nota"),
+        ("sales", "vendas_api"),
+    ]:
+        value = str(n.get(field))
+        if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", value):
+            if key in ("vendas_api", "desconto_informado") and not value.isdigit():
+                continue
+            if key == "preco" and float(value) <= 0:
+                continue
+            product[key] = value
+    if isinstance(n.get("productCatIds"), list) and n["productCatIds"]:
+        product["categoria"] = "Shopee ID " + " / ".join(map(str, n["productCatIds"]))
+    if isinstance(n.get("imageUrl"), str) and n["imageUrl"].startswith("https://"):
+        product["imagem"] = n["imageUrl"]
+    if n.get("offerLink"):
+        try:
+            shopee_url(n["offerLink"])
+        except AffiliateError:
+            pass
+        else:
+            product["afiliado"] = n["offerLink"]
+    product["url"] = "https://shopee.com.br/product/" + shop + "/" + item
+    return product
+
+
+def search(credentials, *, keyword="", category="", page=1, limit=10):
+    if not (1 <= page <= 10 and 1 <= limit <= 30):
+        raise AffiliateError(UNSUPPORTED)
+    args = [f"page: {page}", f"limit: {limit}"]
+    if keyword:
+        args.append("keyword: " + json.dumps(keyword, ensure_ascii=False))
+    if category:
+        if not re.fullmatch("[1-9][0-9]{0,8}", str(category)):
+            raise AffiliateError("ID de categoria inválido")
+        args.append("productCatId: " + str(category))
+    return offers(credentials, ", ".join(args), OFFER_FIELDS)

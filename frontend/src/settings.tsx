@@ -1,3 +1,4 @@
+import { summary } from "./ui";
 import React, { useState } from "react";
 import { Fields, markets, filters, channels, date, money, Empty } from "./ui";
 import { Manage } from "./manage";
@@ -10,6 +11,8 @@ export function Rules({ s, mut, tell }: any) {
     const v = r.data || {};
     set({
       ...v,
+      limite: v.limite || 30,
+      metrica: v.metrica || "API",
       nome: (v.nome || "") + (duplicate ? " (cópia)" : ""),
       markets: v.markets || (v.marketplace ? [v.marketplace] : []),
       ativo: v.ativo ?? true,
@@ -27,7 +30,12 @@ export function Rules({ s, mut, tell }: any) {
           schema={{
             nome: "Nome da regra",
             categoria: "Categoria",
-            subcategoria: "Subcategoria",
+            categoryId: "ID oficial da categoria Shopee",
+            limite: filters.limite,
+            metrica: [
+              "Métrica de vendas Shopee",
+              ["API", "Acumuladas", "Cadastro"],
+            ],
             q: "Palavra-chave",
             min: "Preço mínimo",
             max: "Preço máximo",
@@ -70,15 +78,17 @@ export function Rules({ s, mut, tell }: any) {
               disponivel: filters.disponivel,
               cupom: filters.cupom,
               ordem: filters.ordem,
-              limite: filters.limite,
+              subcategoria: "Subcategoria",
             }}
             d={d}
             set={set}
           />
         </details>
         <small>
-          O catálogo local é filtrado imediatamente. Configure a frequência em
-          Tarefa.
+          Shopee recebe palavra-chave, ID de categoria e paginação. Associe o
+          nome comercial ao ID oficial nesta regra. Demais filtros são locais.
+          Vendas da API têm período desconhecido. Valores aproximados ficam fora
+          dos filtros.
         </small>
         <button
           className="primary"
@@ -139,6 +149,18 @@ export function Rules({ s, mut, tell }: any) {
             )}
             <details>
               <summary>Gerenciar regra</summary>
+              {r.last && (
+                <>
+                  <p>{summary(r.last.data)}</p>
+                  {Object.entries(r.last.data.motivos || {}).map(
+                    ([reason, n]: any) => (
+                      <small key={reason}>
+                        {reason} · {n}
+                      </small>
+                    ),
+                  )}
+                </>
+              )}
               <div className="row">
                 <button onClick={() => start(r)}>Editar</button>
                 <button
@@ -154,8 +176,11 @@ export function Rules({ s, mut, tell }: any) {
                 <button onClick={() => start(r, true)}>Duplicar</button>
                 <button
                   onClick={async () => {
-                    const count = await mut("execute", { id: r.id });
-                    tell(count + " ofertas no catálogo local.");
+                    tell(
+                      summary(
+                        await mut("execute", { id: r.id, summary: true }),
+                      ),
+                    );
                   }}
                 >
                   Executar agora
@@ -379,7 +404,7 @@ export function SettingsArea(props: any) {
   const demo = s.space === "demo";
   const options = [
     "Minha conta",
-    "Histórico de marketing",
+
     "Campanhas",
     ...(admin
       ? ["Usuários", "Logs", "Configurações gerais", "Relatórios", "Comissões"]

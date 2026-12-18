@@ -75,6 +75,8 @@ export const fields: any = {
   nota: "Avaliação de 0 a 5",
   avaliacoes: "Nº de avaliações",
   vendas: "Quantidade de vendas",
+  acumuladas: "Vendas acumuladas confirmadas (exatas)",
+  vendas_publicas: "Vendas exibidas na loja (ex. 2 mil+)",
   disponibilidade: [
     "Disponibilidade",
     ["Não informada", "Disponível", "Indisponível"],
@@ -112,12 +114,13 @@ export const filters: any = {
   ],
   limite: "Máx. de resultados",
 };
-export function Fields({ schema, d, set }: any) {
+export function Fields({ schema, d, set, locked = [] }: any) {
   return (
     <div className="fields">
       {Object.entries(schema).map(([k, v]: any) => {
         const [label, kind] = typeof v === "string" ? [v, "text"] : v;
         const props = {
+          disabled: locked.includes(k),
           value: d[k] ?? "",
           onChange: (e: any) =>
             set({
@@ -282,85 +285,73 @@ export function pendingByRule(s: any, p: any) {
     (!s.search_profiles.some((x: any) => x.data.ativo) || !!p.rules.length)
   );
 }
+export function summary(r: any) {
+  return [
+    r.externa
+      ? "Shopee • " + (r.returned || 0) + " retornos da API"
+      : "Sem sincronização externa",
+    (r.matched || 0) + " correspondências",
+    (r.new || 0) + " novos",
+    (r.existing || 0) + " existentes",
+    (r.repeated || 0) + " repetidos entre regras",
+    (r.discarded || 0) + " descartados",
+    ...(r.errors || r.erros || []),
+  ].join(" · ");
+}
 export function Dashboard({ s, go }: any) {
-  const ps = s.products;
-  const cards: any[] = [
+  const ps = s.products,
+    history = "Histórico de Marketing";
+  const metrics = [
     [
-      "Encontradas hoje",
+      "Novas ofertas hoje",
       ps.filter(
-        (p: any) => date(p.created, false) === date(Date.now() / 1000, false),
+        (p: any) =>
+          p.origem === "Automática" &&
+          date(p.created, false) === date(Date.now() / 1000, false),
       ).length,
-      Tags,
       "Ofertas",
-      "Hoje",
+      "Novas",
     ],
     [
-      "Pendentes",
-      ps.filter((p: any) => pendingByRule(s, p)).length,
-      Clock3,
+      "Ofertas aguardando análise",
+      ps.filter((p: any) => situation(p) === "Pendentes").length,
       "Ofertas",
       "Pendentes",
     ],
-    [
-      "Aguardando marketing",
-      ps.filter((p: any) => p.status === "Aprovado" && !p.rascunho).length,
-      BadgeCheck,
-      "Criar Marketing",
-      "Sem texto",
-    ],
-    [
-      "Acompanhando",
-      ps.filter((p: any) => watching(p)).length,
-      Star,
-      "Ofertas",
-      "Acompanhando",
-    ],
-    [
-      "Divulgações",
-      s.publications.length,
-      Send,
-      "Administração",
-      "Histórico de marketing",
-    ],
+    ...["Pendente", "Aprovado", "Divulgado"].map((k) => [
+      "Marketing " + k.toLowerCase(),
+      ps.filter((p: any) =>
+        k === "Divulgado" ? p.divulgado : p.marketing === k,
+      ).length,
+      history,
+      k,
+    ]),
   ];
+  const last = Math.max(s.lastSync || 0, ...ps.map((p: any) => p.sync || 0));
   return (
     <>
-      <div className="metrics">
-        {cards.map(([label, n, Icon, target, filter]) => (
-          <button key={label} onClick={() => go(target, filter)}>
-            <Icon />
+      <div className="metricsV2">
+        {metrics.map(([label, n, page, filter]) => (
+          <button key={label} onClick={() => go(page, filter)}>
             <strong>{n}</strong>
             {label}
           </button>
         ))}
       </div>
-      <div className="split">
-        <Bars
-          title="Ofertas por marketplace"
-          values={ps.map((p: any) => p.marketplace)}
-        />
-        <section>
-          <h3>Integrações</h3>
-          {[...markets, "OpenAI"].map((k) => (
-            <div key={k} className="pair">
+      <section>
+        <h3>Última sincronização</h3>
+        {last ? date(last) : "Nenhuma consulta externa registrada"}
+        {s.space === "real" &&
+          ["Shopee", "Amazon", "Magalu", "OpenAI"].map((k) => (
+            <div className="pair" key={k}>
               {k}
-              <small>{s.providers?.[k]?.status || "Não configurada"}</small>
+              <small>
+                {["Amazon", "Magalu"].includes(k)
+                  ? "Operação não suportada"
+                  : s.providers[k]?.status || "Não configurada"}
+              </small>
             </div>
           ))}
-          <small>
-            Última sincronização • {s.lastSync ? date(s.lastSync) : "Nenhuma"}
-          </small>
-        </section>
-      </div>
-      <section>
-        <h3>Atividades recentes</h3>
-        {!s.recent?.length && <Empty />}
-        {s.recent?.map((x: any) => (
-          <div className="pair" key={x.id}>
-            <span>{x.title}</span>
-            <small>{date(x.created)}</small>
-          </div>
-        ))}
       </section>
     </>
   );

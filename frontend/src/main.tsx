@@ -1,3 +1,4 @@
+import { MarketingHistory } from "./history";
 import React, { useState, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -39,6 +40,7 @@ const nav: any = {
   "Criar Marketing": Megaphone,
   "Novo Marketing": Plus,
   Mais: Menu,
+  "Histórico de Marketing": Flag,
   Regras: ClipboardCheck,
   Tarefa: CalendarClock,
   Integrações: Plug,
@@ -177,7 +179,7 @@ function App() {
   }, []);
   useEffect(() => {
     if (notice) {
-      const t = setTimeout(() => tell(""), 2600);
+      const t = setTimeout(() => tell(""), notice.length > 85 ? 12000 : 2600);
       return () => clearTimeout(t);
     }
   }, [notice]);
@@ -339,6 +341,7 @@ function App() {
         {link("Home")}
         <small>OPERACIONAL</small>
         {items.slice(1, 4).map(link)}
+        {link("Histórico de Marketing")}
         <small>PARAMETRIZAÇÕES</small>
         {settings}
         <div className="foot">{footer}</div>
@@ -363,9 +366,12 @@ function App() {
             <Offers {...props} />
           ) : page === "Mais" ? (
             <section className="menu">
+              {link("Histórico de Marketing")}
               {settings}
               {footer}
             </section>
+          ) : page === "Histórico de Marketing" ? (
+            <MarketingHistory {...props} />
           ) : page === "Tarefa" ? (
             <Task {...props} />
           ) : page === "Regras" ? (
@@ -396,4 +402,22 @@ function App() {
   );
 }
 createRoot(document.getElementById("root")!).render(<App />);
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
+if ("serviceWorker" in navigator) {
+  const controlled = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!controlled || document.querySelector(".updateApp")) return;
+    const notice = document.createElement("button");
+    notice.className = "updateApp";
+    notice.innerText = "Nova versão disponível • Recarregar";
+    notice.onclick = () => location.reload();
+    document.body.appendChild(notice);
+  });
+  navigator.serviceWorker
+    .register("/sw.js", { updateViaCache: "none" })
+    .then((reg) => {
+      const check = () => reg.update().catch(() => {});
+      window.addEventListener("focus", check);
+      setInterval(check, 300000);
+    })
+    .catch(() => {});
+}

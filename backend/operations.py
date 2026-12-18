@@ -12,6 +12,15 @@ def number(value):
 
 
 def validate_rule(d):
+    if d.get("categoryId"):
+        require(
+            re.fullmatch("[1-9][0-9]{0,8}", str(d["categoryId"])),
+            "Informe o ID oficial da categoria.",
+        )
+    if d.get("limite"):
+        require(1 <= number(d["limite"]) <= 100, "Use entre 1 e 100 resultados.")
+    require(d.get("metrica", "API") in ("API", "Acumuladas", "Cadastro"))
+
     require(
         isinstance(d.get("markets", []), list)
         and set(d.get("markets", [])) <= set(domains),
@@ -59,6 +68,18 @@ def matches(d, p, missing):
     if markets and p["marketplace"] not in markets:
         return False
     for k in ("categoria", "subcategoria"):
+        if k == "categoria" and p["marketplace"] == "Shopee" and d.get("categoryId"):
+            if str(d["categoryId"]) not in p.get("categoryIds", []):
+                return False
+            continue
+        if (
+            k == "categoria"
+            and d.get(k)
+            and p[k].startswith("Shopee ID ")
+            and not d.get("categoryId")
+        ):
+            missing.add("Mapeie a categoria pelo ID Shopee")
+            return False
         if norm(d.get(k, "")) not in norm(p[k]):
             return False
     text = norm(" ".join(p[k] for k in ("nome", "marca", "descricao", "categoria")))
@@ -84,6 +105,12 @@ def matches(d, p, missing):
     ):
         if d.get(k) in (None, ""):
             continue
+        if key == "vendas" and p["marketplace"] == "Shopee":
+            key = {
+                "API": "vendas_api",
+                "Acumuladas": "acumuladas",
+                "Cadastro": "vendas",
+            }.get(d.get("metrica", "API"), "vendas_api")
         if p.get(key) == None:
             missing.add(p["marketplace"] + " • " + key)
             return False
@@ -198,6 +225,14 @@ def operate(h, op, b):
         )
         if match:
             return dict(id=match["id"])
+        require(
+            not re.search(
+                r"/(?:verify|captcha|traffic|buyer/login)(?:/|$)",
+                urlsplit(raw).path,
+                re.I,
+            ),
+            "Link de verificação. Abra o produto no aplicativo e copie o link em Compartilhar.",
+        )
         result = dict(marketplace=market, url=raw)
         if h.demo:
             return result
@@ -245,7 +280,25 @@ def operate(h, op, b):
             data = connectors[market].get_product_details(credentials, pair)
             if result.get("afiliado") or data.get("afiliado") == raw:
                 data.pop("afiliado", None)
+            data.pop("url", None)
             result.update(data)
+            import json
+
+            result["receipt"] = (
+                cipher()
+                .encrypt(
+                    json.dumps(
+                        dict(
+                            kind="lookup",
+                            url=result["url"],
+                            actor=h.user["id"],
+                            time=now(),
+                            data=data,
+                        )
+                    ).encode()
+                )
+                .decode()
+            )
         except affiliate.AffiliateError as error:
             result["notice"] = str(error)
         return result
@@ -275,7 +328,7 @@ def operate(h, op, b):
                 "O produto foi alterado. Atualize a página.",
             )
         if b.get("data"):
-            pid = h.save(b["data"], pid)
+            pid = h.save(b["data"], pid, receipt=b.get("receipt"))
         require(pid)
         h.decide(pid, "Aprovado", "Confirmado no editor")
         return pid
@@ -294,6 +347,7 @@ def operate(h, op, b):
         url(raw, p["market"], h.demo)
         d.update(
             afiliado=raw,
+            marketing="Pendente",
             conta=b["conta"].strip(),
             link=uid(),
             confirmado=True,
@@ -322,7 +376,8 @@ def operate(h, op, b):
         h.decide(pid, "Em análise", "Acompanhamento")
         return
     if op in ("refresh", "execute"):
-        return h.search(pid if op == "execute" else None)
+        result = h.search(pid if op == "execute" else None)
+        return result if b.get("summary") else result["total"]
     if op == "preferences":
         d = b["data"]
         key = "profile:" + h.user["id"]

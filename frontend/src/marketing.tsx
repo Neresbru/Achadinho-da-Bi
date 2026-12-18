@@ -1,3 +1,5 @@
+import { MarketingPreview } from "./history";
+import { SyncProduct } from "./catalog";
 import React, { useState, useRef, useEffect } from "react";
 import { Fields, channels, date, money, fileData } from "./ui";
 const formats: any = {
@@ -122,7 +124,7 @@ function Art({ p, mut, s }: any) {
   }
   return (
     <details>
-      <summary>Imagem promocional</summary>
+      <summary>Personalizar publicidade</summary>
       <p>
         Nome, preço e desconto vêm do cadastro. Edite o produto para alterar
         esses dados.
@@ -222,7 +224,13 @@ export function Studio(props: any) {
             <ProductSummary p={p} />
           ) : (
             <>
-              <h3>{preview.marketplace}</h3>
+              {preview.nome && preview.preco ? (
+                <ProductSummary
+                  p={{ ...preview, desconto: preview.desconto_informado }}
+                />
+              ) : (
+                <h3>{preview.marketplace}</h3>
+              )}
               <p>
                 {preview.notice || "Consulta automática indisponível."} Complete
                 os dados da oferta.
@@ -276,6 +284,7 @@ export function Studio(props: any) {
   const queue = s.products.filter(
     (x: any) =>
       x.status === "Aprovado" &&
+      x.marketing === "Pendente" &&
       x.nome.toLowerCase().includes(q.toLowerCase()) &&
       (mode === "Todas" ||
         (mode === "Sem texto" && !x.rascunho) ||
@@ -297,7 +306,7 @@ export function Studio(props: any) {
           value={mode}
           onChange={(e) => choose(e.target.value)}
         >
-          {["Todas", "Sem texto", "Rascunhos", "Prontas"].map((x) => (
+          {["Todas", "Sem texto", "Rascunhos"].map((x) => (
             <option key={x}>{x}</option>
           ))}
         </select>
@@ -414,7 +423,6 @@ function MarketingEditor(props: any) {
     [origin, source] = useState(draft?.origin || "Manual");
   const [tone, setTone] = useState("Achadinhos"),
     [local, force] = useState(false),
-    [campaign, camp] = useState(""),
     [verified, check] = useState(false),
     [reviewed, review] = useState(false);
   const [working, work] = useState(false);
@@ -431,7 +439,6 @@ function MarketingEditor(props: any) {
       show([]);
       tab(0);
       review(false);
-      camp("");
     }
   };
   async function generate() {
@@ -455,50 +462,8 @@ function MarketingEditor(props: any) {
       work(false);
     }
   }
-  const history = s.publications.filter((x: any) => x.product === p.id);
+
   const blocked = p.bloqueio && p.bloqueio !== "Verifique o preço novamente";
-  async function send(type: string) {
-    if (!reviewed)
-      throw Error("Revise o texto e confirme os dados antes de divulgar.");
-    if (
-      type === "publish" &&
-      !confirm("Confirma que divulgou esta versão em " + channel + "?")
-    )
-      return;
-    work(true);
-    try {
-      const result = await mut("prepare", { ...base, text, origin, verified });
-      check(false);
-      const payload = { ...base, version: result.version };
-      const msg = result.message;
-      if (type === "publish") {
-        await mut("publish", { ...payload, campaign });
-        review(false);
-      } else if (type === "copy") {
-        await navigator.clipboard.writeText(msg);
-        await mut("copied", payload);
-        tell("Marketing copiado. Nenhuma publicação registrada.");
-      } else if (type === "native") await navigator.share({ text: msg });
-      else if (type === "WhatsApp")
-        window.open(
-          "https://wa.me/?text=" + encodeURIComponent(msg),
-          "_blank",
-          "noopener,noreferrer",
-        );
-      else if (type === "Telegram")
-        window.open(
-          "https://t.me/share/url?url=" +
-            encodeURIComponent(p.afiliado) +
-            "&text=" +
-            encodeURIComponent(msg.slice(0, -p.afiliado.length)),
-          "_blank",
-          "noopener,noreferrer",
-        );
-      else tell("Revisão salva na demonstração.");
-    } finally {
-      work(false);
-    }
-  }
   return (
     <>
       <section>
@@ -506,6 +471,12 @@ function MarketingEditor(props: any) {
           ← {manual ? "Outro link" : "Fila de aprovadas"}
         </button>
         <ProductSummary p={p} />
+        <SyncProduct {...props} />
+        {p.url && s.space === "real" && (
+          <a href={p.url} target="_blank" rel="noreferrer">
+            Conferir preço original e estoque na loja
+          </a>
+        )}
         {p.desatualizado && (
           <p className="warn">
             Produto alterado. Gere um novo texto e revise a imagem.
@@ -586,24 +557,23 @@ function MarketingEditor(props: any) {
                 ))}
               </div>
             )}
-            <label>
-              Texto • {origin}
-              <textarea
-                rows={8}
-                value={text}
-                onChange={(e) => {
-                  show(
-                    options.map((x, i) => (index === i ? e.target.value : x)),
-                  );
-                  review(false);
-                }}
-              />
-            </label>
-            <small>
-              Publicidade • Posso receber comissão pelo link de afiliado.
-              <br />
-              {p.afiliado || "Vincule um link para continuar."}
-            </small>
+            <MarketingPreview p={p} text={text} />
+            <details>
+              <summary>Editar texto • {origin}</summary>{" "}
+              <label>
+                Texto • {origin}
+                <textarea
+                  rows={8}
+                  value={text}
+                  onChange={(e) => {
+                    show(
+                      options.map((x, i) => (index === i ? e.target.value : x)),
+                    );
+                    review(false);
+                  }}
+                />
+              </label>
+            </details>
             <Art
               {...props}
               mut={async (...args: any[]) => {
@@ -639,91 +609,46 @@ function MarketingEditor(props: any) {
                 <button
                   disabled={working || !reviewed || (!!p.bloqueio && !verified)}
                   className="primary"
-                  onClick={() => send(demo ? "review" : "copy")}
+                  onClick={async () => {
+                    await mut("prepare", {
+                      ...base,
+                      verified,
+                      reviewed,
+                      text,
+                      origin,
+                      previous: p.versao,
+                    });
+                    props.go("Histórico de Marketing", "Aprovado", p.id);
+                  }}
                 >
-                  {demo ? "Validar demonstração" : "Copiar marketing"}
+                  Aprovar marketing
                 </button>
               </>
             )}
-            <details>
-              <summary>Outras ações</summary>
-              <div className="row">
-                <button onClick={() => mut("draft", { ...base, text, origin })}>
-                  Salvar rascunho
-                </button>
-                {!demo && p.arte && (
-                  <a download="oferta.png" href={p.arte}>
-                    Baixar imagem
-                  </a>
-                )}
-                {!demo && !blocked && typeof navigator.share === "function" && (
-                  <button disabled={working} onClick={() => send("native")}>
-                    Compartilhar
-                  </button>
-                )}
-                {!demo && !blocked && !channel.startsWith("Instagram") && (
-                  <button disabled={working} onClick={() => send(channel)}>
-                    Abrir {channel}
-                  </button>
-                )}
-              </div>
-              {!blocked && (
-                <>
-                  <label>
-                    Campanha
-                    <select
-                      value={campaign}
-                      onChange={(e) => camp(e.target.value)}
-                    >
-                      <option value="">Sem campanha</option>
-                      {s.campaigns
-                        .filter((x: any) => x.data.produtos?.includes(p.id))
-                        .map((x: any) => (
-                          <option key={x.id} value={x.id}>
-                            {x.data.nome}
-                          </option>
-                        ))}
-                    </select>
-                  </label>
-                  <button disabled={working} onClick={() => send("publish")}>
-                    {demo
-                      ? "Registrar divulgação de teste"
-                      : "Marcar como divulgado"}
-                  </button>
-                </>
-              )}
-            </details>
+            <div className="row">
+              <button onClick={() => mut("draft", { ...base, text, origin })}>
+                Salvar rascunho
+              </button>
+              <button
+                className="reject"
+                onClick={async () => {
+                  const note = prompt("Motivo opcional");
+                  if (note !== null) {
+                    await mut("rejectAd", {
+                      ...base,
+                      text,
+                      version: p.versao,
+                      note,
+                    });
+                    props.go("Histórico de Marketing", "Reprovado", p.id);
+                  }
+                }}
+              >
+                Reprovar marketing
+              </button>
+            </div>
           </>
         )}
-      </section>
-      <section>
-        <details>
-          <summary>
-            Histórico de divulgação ({history.length}) e versões
-          </summary>
-          {history.map((x: any) => (
-            <p key={x.id}>
-              {date(x.created)} · {x.data.canal} · {s.names[x.actor]}
-            </p>
-          ))}
-          {s.marketing_versions
-            .filter((x: any) => x.product === p.id)
-            .map((x: any) => (
-              <article key={x.id}>
-                <small>
-                  {date(x.created)} · {x.data.channel} · {x.data.origin}{" "}
-                  {x.data.revision !== p.revision ? "• Desatualizado" : ""}
-                </small>
-                <pre>{x.data.text}</pre>
-              </article>
-            ))}
-          {s.marketing_assets
-            .filter((x: any) => x.product === p.id)
-            .map((x: any) => (
-              <img className="preview" key={x.id} src={x.data.imagem} />
-            ))}
-        </details>
-        <ProductHistory {...props} />
       </section>
     </>
   );
