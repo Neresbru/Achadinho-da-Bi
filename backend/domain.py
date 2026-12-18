@@ -27,8 +27,8 @@ def url(s, market=None, demo=False):
     require(
         u.scheme == "https"
         and u.hostname
-        and not u.username
-        and not u.port
+        and u.username is None
+        and u.netloc.lower() == u.hostname
         and not re.search(r"[\s\\\x00-\x1f]", s),
         "Use uma URL HTTPS válida.",
     )
@@ -94,6 +94,7 @@ class Product(BaseModel):
     nome: str = Field(min_length=2, max_length=200)
     preco: Decimal = Field(gt=0, max_digits=14, decimal_places=2)
     original: Decimal | None = Field(None, gt=0, max_digits=14, decimal_places=2)
+    desconto_informado: int | None = Field(None, ge=0, le=100)
     nota: Decimal | None = Field(None, ge=0, le=5)
     vendas: int | None = Field(None, ge=0)
     avaliacoes: int | None = Field(None, ge=0)
@@ -141,7 +142,9 @@ def parse(raw, demo=False, preview=False, connection=None):
     )
     d = p.model_dump(mode="json")
     d["desconto"] = (
-        max(0, round(100 * (1 - p.preco / p.original))) if p.original else None
+        max(0, round(100 * (1 - p.preco / p.original)))
+        if p.original
+        else p.desconto_informado
     )
     return d, dict(
         market=p.marketplace,

@@ -101,6 +101,7 @@ export function ProductForm({ p, mut, marketing, onDone }: any) {
     "nome",
     "preco",
     "original",
+    "desconto_informado",
     "disponibilidade",
     "validade",
   ];

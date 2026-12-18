@@ -58,6 +58,38 @@ with sync_playwright() as a:
     sizes("Home")
     click("Novo Marketing")
     sizes("Novo Marketing")
+    page.route(
+        "**/api/lookup",
+        lambda route: route.fulfill(
+            json=dict(
+                marketplace="Shopee",
+                url="https://shopee.com.br/product/123/456",
+                nome="Oferta de teste",
+                preco="29.99",
+                desconto_informado="30",
+                vendas="14",
+                afiliado="https://s.shopee.com.br/prova",
+                externo="123:456",
+            )
+        ),
+    )
+    fill("Link do produto", "https://shopee.com.br/product/123/456")
+    click("Buscar produto")
+    assert (
+        page.get_by_label("Nome do produto", exact=True).first.input_value()
+        == "Oferta de teste"
+    )
+    assert (
+        page.get_by_label("Preço promocional (R$)", exact=True).first.input_value()
+        == "29.99"
+    )
+    assert (
+        page.get_by_label("Quantidade de vendas", exact=True).first.input_value()
+        == "14"
+    )
+    print("Preenchimento Shopee OK")
+    page.get_by_text("Outro link", exact=False).first.click()
+    page.unroute("**/api/lookup")
     fill("Link do produto", "https://shopee.com.br/exemplo?id=3")
     click("Buscar produto")
     fill("Nome do produto", "Produto interno")
@@ -103,6 +135,38 @@ with sync_playwright() as a:
     page.wait_for_timeout(400)
     assert len(state()["publications"]) == 1
     click("Novo Marketing")
+    page.route(
+        "**/api/lookup",
+        lambda route: route.fulfill(
+            json=dict(
+                marketplace="Shopee",
+                url="https://shopee.com.br/product/123/456",
+                nome="Oferta de teste",
+                preco="29.99",
+                desconto_informado="30",
+                vendas="14",
+                afiliado="https://s.shopee.com.br/prova",
+                externo="123:456",
+            )
+        ),
+    )
+    fill("Link do produto", "https://shopee.com.br/product/123/456")
+    click("Buscar produto")
+    assert (
+        page.get_by_label("Nome do produto", exact=True).first.input_value()
+        == "Oferta de teste"
+    )
+    assert (
+        page.get_by_label("Preço promocional (R$)", exact=True).first.input_value()
+        == "29.99"
+    )
+    assert (
+        page.get_by_label("Quantidade de vendas", exact=True).first.input_value()
+        == "14"
+    )
+    print("Preenchimento Shopee OK")
+    page.get_by_text("Outro link", exact=False).first.click()
+    page.unroute("**/api/lookup")
     fill("Link do produto", "https://shopee.com.br/exemplo?id=3")
     click("Buscar produto")
     page.get_by_text("Link de afiliado · Confirmado").wait_for()
@@ -123,15 +187,15 @@ with sync_playwright() as a:
     page.get_by_text("1 ofertas no catálogo local.", exact=False).wait_for()
     click("Tarefa")
     sizes("Tarefa")
-    fill("Valor","1")
-    page.get_by_role("combobox",name="Tipo").select_option("Minuto")
-    fill("Data de início","2025-01-01T08:30")
+    fill("Valor", "1")
+    page.get_by_role("combobox", name="Tipo").select_option("Minuto")
+    fill("Data de início", "2025-01-01T08:30")
     click("Salvar tarefa")
-    page.get_by_text("Última busca",exact=False).wait_for(timeout=16000)
-    assert state()["task"]["last"]["total"]==1
+    page.get_by_text("Última busca", exact=False).wait_for(timeout=16000)
+    assert state()["task"]["last"]["total"] == 1
     page.get_by_label("Tarefa ativa").uncheck()
     click("Salvar tarefa")
-    page.get_by_text("Pausada",exact=True).wait_for()
+    page.get_by_text("Pausada", exact=True).wait_for()
     click("Ofertas")
     page.get_by_text("Filtros e opções").click()
     page.get_by_text("Cadastrar sem link").click()
@@ -141,7 +205,7 @@ with sync_playwright() as a:
     page.get_by_text("Fone teste").first.wait_for()
     click("Pendentes")
     click("Buscar agora")
-    page.get_by_text("2 ofertas encontradas",exact=False).wait_for()
+    page.get_by_text("2 ofertas encontradas", exact=False).wait_for()
     click("Acompanhar")
     click("Acompanhando")
     page.get_by_text("Fone teste").first.wait_for()

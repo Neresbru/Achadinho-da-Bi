@@ -364,6 +364,7 @@ class Hub:
             "manual",
             "watch",
             "lookup",
+            "shortlink",
             "link",
             "refresh",
             "execute",
@@ -554,6 +555,21 @@ class Hub:
             return id
         raise ValueError("Ação desconhecida.")
 
+    def shopee_credentials(self):
+        row = (
+            self.c.execute(select(integrations).where(integrations.c.id == "Shopee"))
+            .mappings()
+            .first()
+        )
+        if (
+            self.demo
+            or not row
+            or not row["secret"]
+            or row["data"].get("format") != "shopee1"
+        ):
+            return None
+        return json.loads(cipher().decrypt(row["secret"].encode()))
+
     def integration(self, b):
         name, action = b["name"], b["action"]
         require(name in (*connectors, "OpenAI"))
@@ -569,6 +585,35 @@ class Hub:
         if action == "Remover":
             self.c.execute(delete(t).where(pred))
             status = "Não configurada"
+        elif name in domains:
+            require(action in ("Salvar", "Testar"))
+            if name == "Shopee":
+                if action == "Salvar":
+                    app = str(b.get("appId", "")).strip()
+                    key = b.get("secret", "").strip()
+                    if app or key or not self.shopee_credentials():
+                        require(
+                            re.fullmatch("[0-9]{1,32}", app) and 0 < len(key) <= 512,
+                            "Informe App ID numérico e Secret da API.",
+                        )
+                        secret = (
+                            cipher().encrypt(json.dumps([app, key]).encode()).decode()
+                        )
+                        d = dict(format="shopee1", status="Não testada")
+                    d["account"] = str(b.get("account", "")).strip()[:100]
+                else:
+                    d["status"] = connectors[name].test_connection(
+                        self.shopee_credentials()
+                    )["status"]
+            else:
+                d["status"] = affiliate.UNSUPPORTED
+                if action == "Salvar":
+                    d["account"] = str(b.get("account", "")).strip()[:100]
+            status = d["status"]
+            if row:
+                self.c.execute(update(t).where(pred).values(secret=secret, data=d))
+            else:
+                self.c.execute(insert(t).values(id=name, secret=secret, data=d))
         else:
             if action == "Salvar":
                 require(
@@ -669,33 +714,53 @@ class Hub:
             if op == "generate":
                 tone = b["tone"]
                 options = [template(d, channel, tone, i) for i in range(3)]
-                if b.get("ai"):
-                    require(not self.demo, "IA externa desativada na demonstração.")
-                    r = (
-                        self.c.execute(
-                            select(integrations).where(integrations.c.id == "OpenAI")
+                origin = "Modelo local"
+                if b.get("ai") and not self.demo:
+                    local = options
+                    try:
+                        require(not self.demo, "IA externa desativada na demonstração.")
+                        r = (
+                            self.c.execute(
+                                select(integrations).where(
+                                    integrations.c.id == "OpenAI"
+                                )
+                            )
+                            .mappings()
+                            .first()
                         )
-                        .mappings()
-                        .first()
-                    )
-                    require(
-                        r and r["data"]["status"] == "Ativa",
-                        "OpenAI inativa. Use o modelo local.",
-                    )
-                    deadline = time.monotonic() + 42 if serverless else None
-                    options = [
-                        openai(
-                            cipher().decrypt(r["secret"].encode()).decode(),
-                            r["data"]["model"],
-                            json.dumps([channel, tone, options[i]], ensure_ascii=False),
-                            deadline=deadline,
+                        require(
+                            r and r["data"]["status"] == "Ativa",
+                            "OpenAI inativa. Use o modelo local.",
                         )
-                        for i in range(3)
-                    ]
-                    require(
-                        len(set(options)) == 3,
-                        "A IA repetiu opções. Use os modelos locais.",
-                    )
+                        deadline = time.monotonic() + 42 if serverless else None
+                        options = [
+                            openai(
+                                cipher().decrypt(r["secret"].encode()).decode(),
+                                r["data"]["model"],
+                                json.dumps(
+                                    [channel, tone, options[i]], ensure_ascii=False
+                                ),
+                                deadline=deadline,
+                            )
+                            for i in range(3)
+                        ]
+                        require(
+                            len(set(options)) == 3,
+                            "A IA repetiu opções. Use os modelos locais.",
+                        )
+                        for text, base in zip(options, local):
+                            require(
+                                isinstance(text, str)
+                                and text.strip()
+                                and sorted(re.findall(r"\d+(?:[.,]\d+)*%?", text))
+                                == sorted(re.findall(r"\d+(?:[.,]\d+)*%?", base))
+                                and not re.search(r"https?://|www\.", text)
+                            )
+                        origin = "OpenAI"
+                    except (ValueError, KeyError, TypeError):
+                        options = local
+                if b.get("withSource"):
+                    return dict(options=options, origin=origin)
                 return options
             require(b.get("revision", rev) == rev, "Produto alterado. Recarregue.")
             if op == "asset":

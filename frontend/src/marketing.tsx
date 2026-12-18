@@ -224,7 +224,8 @@ export function Studio(props: any) {
             <>
               <h3>{preview.marketplace}</h3>
               <p>
-                Consulta automática indisponível. Complete os dados da oferta.
+                {preview.notice || "Consulta automática indisponível."} Complete
+                os dados da oferta.
               </p>
             </>
           )}
@@ -328,10 +329,29 @@ function AffiliateLinkManager({ s, p, mut, call, tell }: any) {
         set={set}
       />
       <small>
-        Use o link fornecido pelo programa. A confirmação manual não garante
-        comissão.
+        Confira se o link pertence à sua conta antes de confirmar. A confirmação
+        manual não garante comissão.
       </small>
       <div className="row">
+        {p.marketplace === "Shopee" &&
+          !p.afiliado &&
+          !d.afiliado &&
+          s.space === "real" &&
+          s.providers.Shopee?.status === "Conectada" && (
+            <button
+              onClick={async () => {
+                const link = await call("shortlink", {
+                  id: p.id,
+                  revision: p.revision,
+                });
+                set((current) =>
+                  current.afiliado ? current : { ...current, afiliado: link },
+                );
+              }}
+            >
+              Gerar link Shopee
+            </button>
+          )}
         {(!p.confirmado ||
           d.afiliado !== p.afiliado ||
           d.conta !== p.conta) && (
@@ -421,9 +441,14 @@ function MarketingEditor(props: any) {
         ...base,
         tone,
         ai: ai && !local,
+        withSource: true,
       });
-      show(result);
-      source(ai && !local ? "OpenAI" : "Modelo local");
+      show(result.options);
+      source(result.origin);
+      if (ai && !local && result.origin !== "OpenAI")
+        tell(
+          "A IA não retornou três opções válidas. Usamos os modelos locais.",
+        );
       tab(0);
       review(false);
     } finally {

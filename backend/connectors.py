@@ -1,3 +1,4 @@
+from . import affiliate
 import time, httpx
 from datetime import datetime
 from decimal import Decimal
@@ -6,7 +7,7 @@ from zoneinfo import ZoneInfo
 zone = ZoneInfo("America/Sao_Paulo")
 domains = {
     "Shopee": ["shopee.com.br", "shope.ee"],
-    "Amazon": ["amazon.com.br", "amzn.to"],
+    "Amazon": ["amazon.com.br", "amzn.to", "a.co"],
     "Magalu": [
         "magazineluiza.com.br",
         "magalu.com",
@@ -27,7 +28,7 @@ class BaseMarketplaceConnector:
     supported = ()
 
     def unavailable(self, *args, **kwargs):
-        return {"ok": False, "status": "Aguardando implementação do conector"}
+        return {"ok": False, "status": affiliate.UNSUPPORTED}
 
     test_connection = search_products = get_product_details = refresh_product_price = (
         check_availability
@@ -37,15 +38,34 @@ class BaseMarketplaceConnector:
 
 
 class ShopeeConnector(BaseMarketplaceConnector):
-    pass
+    supported = ("test_connection", "get_product_details", "generate_affiliate_link")
+    get_product_details = staticmethod(affiliate.details)
+    generate_affiliate_link = staticmethod(affiliate.short_link)
+
+    def test_connection(self, credentials=None):
+        if not credentials:
+            return {"ok": False, "status": affiliate.MISSING}
+        try:
+            affiliate.offers(credentials, "limit: 1", affiliate.OFFER_FIELDS)
+        except affiliate.AffiliateError as error:
+            return {"ok": False, "status": str(error)}
+        return {"ok": True, "status": affiliate.CONNECTED}
 
 
 class AmazonConnector(BaseMarketplaceConnector):
-    pass
+    def identify(self, path):
+        import re
+
+        m = re.search(r"/(?:dp|gp/product|gp/aw/d)/([A-Za-z0-9]{10})(?:/|$)", path)
+        return m[1].upper() if m else ""
 
 
 class MagaluConnector(BaseMarketplaceConnector):
-    pass
+    def identify(self, path):
+        import re
+
+        m = re.search(r"/p/([a-zA-Z0-9]+)(?:/|$)", path)
+        return m[1] if m else ""
 
 
 class DemoMarketplaceConnector(BaseMarketplaceConnector):

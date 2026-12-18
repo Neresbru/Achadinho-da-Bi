@@ -64,7 +64,13 @@ def test_flow():
         confirm=True,
     )
     assert result[1]["status"] != "OK"
-    call("integration", name="Shopee", action="Salvar", secret="segredo-exemplo")
+    call(
+        "integration",
+        name="Shopee",
+        action="Salvar",
+        appId="123",
+        secret="segredo-exemplo",
+    )
     assert "segredo-exemplo" not in str(call("state"))
     call("login", name="operador", password="senha-teste-123")
     call("integration", 400, name="Shopee", action="Testar")
@@ -106,8 +112,7 @@ def test_manual_management():
     assert call("state")["commissions"][0]["data"]["valor"] == "2.50"
     call("config", 400, data=dict(limite=3, horas=24, pesos=[1] * 6))
     assert (
-        call("integration", name="Amazon", action="Testar")
-        == "Aguardando implementação do conector"
+        call("integration", name="Amazon", action="Testar") == "Operação não suportada"
     )
 
 
@@ -231,3 +236,170 @@ def test_schedule():
     result = call("task", **{**params, "value": 2})
     assert tick("real", t)
     assert call("state")["task"]["next"] == t + 172800
+
+
+def test_affiliate_flow(monkeypatch):
+    from . import affiliate as a
+    import httpx, hashlib, json, pytest
+
+    call("login", name="admin", password="senha-teste-123")
+    assert (
+        call("lookup", url="https://www.amazon.com.br/dp/B012345678")["externo"]
+        == "B012345678"
+    )
+    assert (
+        call("lookup", url="https://www.magazineluiza.com.br/prod/p/abc123/x/y/")[
+            "externo"
+        ]
+        == "abc123"
+    )
+    call("integration", name="Shopee", action="Remover")
+
+    def check():
+        return call("integration", name="Shopee", action="Testar")
+
+    assert check() == a.MISSING
+    assert (
+        call(
+            "integration",
+            name="Shopee",
+            action="Salvar",
+            appId="12345",
+            secret="secret-test",
+            account="Bi",
+        )
+        == "Não testada"
+    )
+    assert "secret-test" not in str(call("state"))
+    node = dict(
+        itemId=9876543210,
+        shopId=456,
+        productName="Copo de teste",
+        priceMin="19.90",
+        priceMax="49.90",
+        ratingStar="4.8",
+        sales=75,
+        productCatIds=[10],
+        priceDiscountRate=20,
+        imageUrl="https://example.org/image",
+        offerLink="https://s.shopee.com.br/test",
+    )
+    response = {"errors": [{"extensions": {"code": 10020}}]}
+
+    def send(url, content, headers, **kwargs):
+        assert (
+            url == "https://open-api.affiliate.shopee.com.br/graphql"
+            and not kwargs["follow_redirects"]
+        )
+        ts = headers["Authorization"].split("Timestamp=")[1].split(",")[0]
+        assert (
+            headers["Authorization"]
+            == "SHA256 Credential=12345, Timestamp="
+            + ts
+            + ", Signature="
+            + hashlib.sha256(
+                b"12345" + ts.encode() + content + b"secret-test"
+            ).hexdigest()
+        )
+        query = json.loads(content)["query"]
+        if "generateShortLink" in query:
+            assert "https://shopee.com.br/product/456/9876543210" in query
+            return httpx.Response(
+                200,
+                json={"data": {"generateShortLink": {"shortLink": node["offerLink"]}}},
+                request=httpx.Request("POST", url),
+            )
+        if "itemId:" in query:
+            assert "itemId: 9876543210" in query
+        return httpx.Response(200, json=response, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx, "post", send)
+    assert check() == a.INVALID
+    response = {"errors": [{"message": "permission denied"}]}
+    assert check() == a.PENDING
+    response = {}
+    assert check() == a.OFFLINE
+    response = {"data": {"productOfferV2": {"nodes": []}}}
+    assert check() == a.CONNECTED
+    raw = "https://shopee.com.br/teste-i.456.9876543210"
+    assert "elegível" in call("lookup", url=raw)["notice"]
+    response["data"]["productOfferV2"]["nodes"] = [node]
+    monkeypatch.setattr(a, "location", lambda u: raw)
+    short = "https://s.shopee.com.br/abc?x=1"
+    assert call("lookup", url=short)["afiliado"] == short
+    data = call("lookup", url=raw)
+    assert data.pop("notice") and data.pop("afiliado") == node["offerLink"]
+    assert (
+        "original" not in data and data["preco"] == "19.90" and data["vendas"] == "75"
+    )
+    pid = call("manual", data=dict(data, disponibilidade="Disponível"))
+    assert call("lookup", url=short) == dict(id=pid)
+    p = next(x for x in call("state")["products"] if x["id"] == pid)
+    assert p["desconto"] == 20
+    assert call("shortlink", id=pid, revision=p["revision"]) == node["offerLink"]
+    result = call("generate", id=pid, tone="Objetivo", ai=True, withSource=True)
+    assert len(result["options"]) == 3 and result["origin"] == "Modelo local"
+    monkeypatch.setattr(a, "location", lambda u: "https://127.0.0.1/admin")
+    with pytest.raises(a.AffiliateError):
+        a.resolve(short)
+
+
+def test_short_link_security(monkeypatch):
+    from . import affiliate as a
+    import pytest
+
+    assert a.resolve("https://shopee.com.br/item?shopid=123&itemid=456") == (
+        "123",
+        "456",
+    )
+    assert a.resolve(
+        "https://shopee.com.br/an_redir?origin_link=https%3A%2F%2Fshopee.com.br%2Fproduct%2F123%2F456"
+    ) == ("123", "456")
+    for bad in (
+        "https://user@s.shopee.com.br/x",
+        "https://shope.ee:8080/x",
+        "http://shope.ee/x",
+        "https://shope.ee.evil.test/x",
+    ):
+        with pytest.raises(a.AffiliateError):
+            a.resolve(bad)
+    for ip in ("127.0.0.1", "169.254.169.254", "10.0.0.1", "::1", "::ffff:127.0.0.1"):
+        monkeypatch.setattr(
+            a.socket, "getaddrinfo", lambda *args, **kw: [(0, 0, 0, 0, (ip, 443))]
+        )
+        with pytest.raises(a.AffiliateError):
+            a.resolve("https://shope.ee/a")
+
+
+def test_short_pinned_transport(monkeypatch):
+    from . import affiliate as a
+    import httpx, pytest
+
+    monkeypatch.setattr(
+        a.socket, "getaddrinfo", lambda *args, **kw: [(0, 0, 0, 0, ("8.8.8.8", 443))]
+    )
+    destination = "https://shopee.com.br/product/999/100"
+
+    def fake_transport(self, request):
+        assert request.url.host == "8.8.8.8"
+        assert (
+            request.headers["host"]
+            == request.extensions["sni_hostname"]
+            == "s.shopee.com.br"
+        )
+        assert (
+            "authorization" not in request.headers and "cookie" not in request.headers
+        )
+        return httpx.Response(302, headers={"Location": destination})
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", fake_transport)
+    raw = "https://s.shopee.com.br/code?tracking=xyz"
+    assert a.resolve(raw) == ("999", "100")
+    for destination in (
+        raw,
+        "//169.254.169.254/latest",
+        "https://other.example/",
+        "http://shopee.com.br/product/999/100",
+    ):
+        with pytest.raises(a.AffiliateError):
+            a.resolve(raw)

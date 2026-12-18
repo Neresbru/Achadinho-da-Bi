@@ -115,6 +115,41 @@ with client:
             ).json()["executed"]
             == expected
         )
+    from unittest.mock import patch
+    from backend import affiliate
+
+    post("integration", name="Shopee", action="Salvar", appId="123", secret="test-only")
+    with patch.object(
+        affiliate,
+        "graphql",
+        return_value={
+            "productOfferV2": {
+                "nodes": [
+                    dict(
+                        itemId=456,
+                        shopId=123,
+                        productName="Produto PostgreSQL",
+                        priceMin="10.00",
+                        priceDiscountRate=15,
+                        offerLink="https://s.shopee.com.br/test",
+                    )
+                ]
+            }
+        },
+    ):
+        assert post("integration", name="Shopee", action="Testar") == "Conectada"
+        preview = post("lookup", url="https://shopee.com.br/product/123/456")
+        preview.pop("notice")
+        offer = post("manual", data=preview)
+    engine.dispose()
+    saved = next(x for x in post("state")["products"] if x["id"] == offer)
+    assert (
+        saved["externo"] == "123:456"
+        and saved["desconto"] == 15
+        and saved["afiliado"] == preview["afiliado"]
+        and not saved["confirmado"]
+    )
+    print("Persistência da oferta Shopee OK")
     post("user", name="operador", password=secret, role="Operador")
     post("logout")
     assert client.get(p["imagem"]).status_code == 401
@@ -155,7 +190,7 @@ with engine.begin() as c:
     who=account(c,"bi","dev-test-local","Administrador")
     hub=Hub(c,dict(id=who,role="Administrador"),"real")
     hub.save(dict(nome="Produto migrado",marketplace="Shopee",preco="30",imagem="data:image/png;base64,"+base64.b64encode(Path("frontend/public/small.png").read_bytes()).decode()))
-    hub.integration(dict(action="Salvar",name="Shopee",secret="test-placeholder"))
+    hub.integration(dict(action="Salvar",name="Shopee",appId="123",secret="test-placeholder"))
 """,
         ],
         env=env,
@@ -176,7 +211,7 @@ with engine.begin() as c:
         assert c.scalar(select(media_files.c.id))
         assert (
             cipher().decrypt(c.scalar(select(integrations.c.secret)).encode())
-            == b"test-placeholder"
+            == b'["123", "test-placeholder"]'
         )
     post("login", 401, name="bi", password="dev-test-local")
     post("login", name="bi", password=secret)

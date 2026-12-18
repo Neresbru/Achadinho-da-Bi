@@ -61,6 +61,7 @@ export const fields: any = {
   nome: "Nome do produto",
   preco: "Preço promocional (R$)",
   original: "Preço original (R$)",
+  desconto_informado: "Desconto (%) se não houver preço original",
   categoria: "Categoria",
   subcategoria: "Subcategoria",
   marca: "Marca",

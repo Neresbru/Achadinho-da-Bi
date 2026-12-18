@@ -198,7 +198,75 @@ def operate(h, op, b):
         )
         if match:
             return dict(id=match["id"])
-        return dict(marketplace=market, url=raw)
+        result = dict(marketplace=market, url=raw)
+        if h.demo:
+            return result
+        if market != "Shopee":
+            return dict(
+                result,
+                externo=connectors[market].identify(urlsplit(raw).path),
+                notice=affiliate.UNSUPPORTED,
+            )
+        try:
+            pair = affiliate.resolve(raw)
+            if not pair:
+                return result
+            external = ":".join(pair)
+            for p in h.catalog():
+                if p["market"] == "Shopee" and (
+                    p["external"] == external
+                    or (
+                        p["data"]["url"]
+                        and urlsplit(p["data"]["url"]).hostname in affiliate.FULL
+                        and affiliate.ids(p["data"]["url"]) == pair
+                    )
+                ):
+                    return dict(id=p["id"])
+            result["externo"] = external
+            u = urlsplit(raw)
+            if (
+                u.hostname in affiliate.SHORT
+                or u.path.startswith("/opaanlp/")
+                or u.path == "/an_redir"
+                or re.search(
+                    r"(?:^|&)(?:af_siteid|affiliate_id|utm_source=an_|uls_trackid|mmp_pid)",
+                    u.query,
+                    re.I,
+                )
+            ):
+                result.update(
+                    url="https://shopee.com.br/product/" + "/".join(pair), afiliado=raw
+                )
+            credentials = h.shopee_credentials()
+            if not credentials:
+                raise affiliate.AffiliateError(
+                    "Shopee não configurada. Salve o App ID e o Secret em Integrações."
+                )
+            data = connectors[market].get_product_details(credentials, pair)
+            if result.get("afiliado") or data.get("afiliado") == raw:
+                data.pop("afiliado", None)
+            result.update(data)
+        except affiliate.AffiliateError as error:
+            result["notice"] = str(error)
+        return result
+    if op == "shortlink":
+        p = h.product(pid)
+        require(
+            not h.demo
+            and p["market"] == "Shopee"
+            and p["status"] == "Aprovado"
+            and p["revision"] == b["revision"]
+            and not p["data"]["afiliado"],
+            "Confira a oferta e o vínculo existente.",
+        )
+        credentials = h.shopee_credentials()
+        require(credentials, "Configure a Shopee.")
+        try:
+            return connectors["Shopee"].generate_affiliate_link(
+                credentials, p["data"]["url"]
+            )
+        except affiliate.AffiliateError as error:
+            raise ValueError(str(error)) from None
     if op == "manual":
         if pid:
             p = h.product(pid)

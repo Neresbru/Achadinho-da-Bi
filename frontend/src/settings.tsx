@@ -184,8 +184,8 @@ function IntegrationCard({ s, mut, name, Icon, tell }: any) {
   const [d, set] = useState<any>({
     model: cfg.model || "",
     account: cfg.account || "",
-    expiry: cfg.expiry || "",
-    interval: cfg.interval || "",
+    appId: "",
+    secret: "",
   });
   async function action(action: string) {
     if (action === "Remover" && !confirm("Remover esta configuração?")) return;
@@ -194,7 +194,7 @@ function IntegrationCard({ s, mut, name, Icon, tell }: any) {
       action,
       ...(action === "Salvar" ? d : {}),
     });
-    set(action === "Remover" ? {} : { ...d, secret: "" });
+    set(action === "Remover" ? {} : { ...d, appId: "", secret: "" });
     tell(result);
   }
   return (
@@ -205,7 +205,11 @@ function IntegrationCard({ s, mut, name, Icon, tell }: any) {
           <small>
             {s.space === "demo"
               ? "Demonstração"
-              : v.status || "Não configurada"}
+              : !ai && name !== "Shopee"
+                ? "Operação não suportada"
+                : name === "Shopee" && cfg.format !== "shopee1"
+                  ? "Não configurada"
+                  : v.status || "Não configurada"}
             {v.lastSync && " · " + date(v.lastSync)}
           </small>
         </summary>
@@ -215,38 +219,40 @@ function IntegrationCard({ s, mut, name, Icon, tell }: any) {
           <>
             {!ai && (
               <p>
-                Conector oficial ainda não implementado. Use o link de afiliado
-                fornecido pelo programa. Não informe senhas pessoais.
+                {name === "Shopee"
+                  ? "Use as credenciais da Open API de Afiliados Brasil. Salve e teste a conexão. Para manter as credenciais salvas, deixe os dois campos vazios."
+                  : "Consulta automática não suportada. Cole o link fornecido pelo programa e preencha os dados manualmente."}
               </p>
             )}
             <Fields
               schema={
                 ai
                   ? { model: "Modelo", secret: ["Chave da API", "password"] }
-                  : { account: "Apelido da conta de afiliado" }
+                  : {
+                      account: "Apelido da conta de afiliado",
+                      ...(name === "Shopee"
+                        ? {
+                            appId: ["App ID", "password"],
+                            secret: ["Secret da API", "password"],
+                          }
+                        : {}),
+                    }
               }
               d={d}
               set={set}
             />
-            {!ai && (
-              <details>
-                <summary>Credenciais da API</summary>
-                <Fields
-                  schema={{
-                    secret: ["Credencial oficial (JSON)", "password"],
-                    expiry: ["Expiração", "datetime-local"],
-                    interval: "Intervalo em minutos",
-                  }}
-                  d={d}
-                  set={set}
-                />
-              </details>
-            )}
             <div className="row">
               <button className="primary" onClick={() => action("Salvar")}>
                 Salvar
               </button>
-              <button onClick={() => action("Testar")}>Testar conexão</button>
+              {(ai || name === "Shopee") && (
+                <button
+                  disabled={!!(d.appId || d.secret)}
+                  onClick={() => action("Testar")}
+                >
+                  Testar conexão
+                </button>
+              )}
               {ai && v.status && (
                 <button
                   onClick={() =>
