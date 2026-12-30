@@ -36,7 +36,14 @@ def save_task(h, b):
         start = int(dt.replace(tzinfo=zone).timestamp())
     except (ValueError, TypeError, KeyError, OverflowError, OSError):
         raise ValueError("Informe uma data e hora de início válidas.")
-    previous = task(h.c, h.space)
+    previous = (
+        h.c.scalar(
+            select(settings.c.data)
+            .where(settings.c.id == "task:" + h.space)
+            .with_for_update()
+        )
+        or {}
+    )
     current = now()
     period = units[unit] * interval
     due = start
@@ -61,6 +68,8 @@ def save_task(h, b):
         actor=h.user["id"],
         next=due if b["active"] else None,
         last=previous.get("last"),
+        lastSuccess=previous.get("lastSuccess"),
+        trigger=previous.get("trigger"),
     )
     key = "task:" + h.space
     if previous:
@@ -70,7 +79,7 @@ def save_task(h, b):
     return data
 
 
-def tick(space, clock=None):
+def tick(space, clock=None, external=False):
     from .service import Hub
 
     with lock, engine.begin() as c:
@@ -79,6 +88,9 @@ def tick(space, clock=None):
             select(settings.c.data).where(settings.c.id == key).with_for_update()
         )
         current = now() if clock is None else clock
+        if external and data:
+            data["trigger"] = current
+            c.execute(update(settings).where(settings.c.id == key).values(data=data))
         if not data or not data["active"] or data["next"] > current:
             return
         period = units[data["unit"]] * data["value"]
@@ -102,9 +114,24 @@ def tick(space, clock=None):
             try:
                 with c.begin_nested():
                     summary = hub.search(automatic=True)
+                    summary.pop("rules", None)
                     result.update(summary)
+                    if (
+                        summary["externa"]
+                        and not summary["errors"]
+                        and not summary.get("conflicts")
+                        and not summary.get("limited")
+                    ):
+                        data["lastSuccess"] = now()
                     if summary["errors"]:
                         result["error"] = " • ".join(summary["errors"])
+            except ValueError as exc:
+                result["error"] = (
+                    "Busca em andamento."
+                    if str(exc) == "Busca em andamento."
+                    else "Parâmetros da busca inválidos."
+                )
+                result["level"] = "error"
             except Exception:
                 result["error"] = "Falha na busca. Confira as regras."
                 hub.log(

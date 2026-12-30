@@ -51,7 +51,11 @@ def copy_existing(c, folder, name, new_password, key):
             if not admin:
                 raise ValueError("Informe o nome de um administrador ativo da origem.")
             files = set()
+            from sqlalchemy import inspect
+
             for t in meta.sorted_tables:
+                if t.name == "search_items" and not inspect(old).has_table(t.name):
+                    continue
                 if t in (sessions, login_limits, media_files, upload_parts):
                     continue
                 for row in old.execute(select(t)).mappings():

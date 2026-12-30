@@ -126,7 +126,12 @@ products = scoped(
     C("revision", Integer, default=1),
     *(UniqueConstraint("space", "market", key) for key in ("external", "url", "name")),
 )
-records = {}
+search_items = scoped(
+    "search_items",
+    C("execution", String, index=True, nullable=False),
+    C("discarded", Integer, index=True, nullable=False),
+)
+records = {"search_items": search_items}
 for name in (
     "affiliate_accounts search_profiles search_executions categories marketing_templates campaigns click_events commissions import_batches import_errors synchronization_jobs integration_logs audit_logs"
 ).split():

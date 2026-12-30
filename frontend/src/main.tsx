@@ -237,7 +237,19 @@ function App() {
       return;
     }
     store(op === "state" ? result : await call("state"));
-    if (!["login", "prepare", "copied", "shared", "state"].includes(op))
+    if (
+      ![
+        "refresh",
+        "execute",
+        "recoverItem",
+        "task",
+        "login",
+        "prepare",
+        "copied",
+        "shared",
+        "state",
+      ].includes(op)
+    )
       tell(op === "publish" ? "Publicação registrada." : "Alterações salvas.");
     return result;
   }

@@ -1,16 +1,20 @@
+import { Report } from "./search";
 import { summary } from "./ui";
 import React, { useState } from "react";
 import { Fields, markets, filters, channels, date, money, Empty } from "./ui";
 import { Manage } from "./manage";
 import { Plus, ShoppingBag, ShoppingCart, Store, Sparkles } from "lucide-react";
 
-export function Rules({ s, mut, tell }: any) {
+export function Rules({ s, mut, call }: any) {
+  const [result, report] = useState<any>(null);
   const [edit, setEdit] = useState<any>(null);
   const [d, set] = useState<any>({});
   function start(r: any, duplicate = false) {
+    report(null);
     const v = r.data || {};
     set({
       ...v,
+      modo: v.modo || "Ampla",
       limite: v.limite || 30,
       metrica: v.metrica || "API",
       nome: (v.nome || "") + (duplicate ? " (cópia)" : ""),
@@ -23,7 +27,13 @@ export function Rules({ s, mut, tell }: any) {
   if (edit)
     return (
       <section>
-        <button className="back" onClick={() => setEdit(null)}>
+        <button
+          className="back"
+          onClick={() => {
+            report(null);
+            setEdit(null);
+          }}
+        >
           ← Regras
         </button>
         <Fields
@@ -37,6 +47,7 @@ export function Rules({ s, mut, tell }: any) {
               ["API", "Acumuladas", "Cadastro"],
             ],
             q: "Palavra-chave",
+            modo: ["Modalidade", ["Ampla", "Inteligente", "Exata"]],
             min: "Preço mínimo",
             max: "Preço máximo",
             minSales: "Vendas mínimas",
@@ -47,7 +58,10 @@ export function Rules({ s, mut, tell }: any) {
             ativo: ["Regra ativa", "checkbox"],
           }}
           d={d}
-          set={set}
+          set={(next: any) => {
+            report(null);
+            set(next);
+          }}
         />
         <fieldset>
           <legend>Marketplaces • vazio inclui todos</legend>
@@ -56,14 +70,15 @@ export function Rules({ s, mut, tell }: any) {
               <input
                 type="checkbox"
                 checked={d.markets.includes(k)}
-                onChange={() =>
+                onChange={() => {
+                  report(null);
                   set({
                     ...d,
                     markets: d.markets.includes(k)
                       ? d.markets.filter((x: string) => x !== k)
                       : [...d.markets, k],
-                  })
-                }
+                  });
+                }}
               />
               {k}
             </label>
@@ -81,18 +96,32 @@ export function Rules({ s, mut, tell }: any) {
               subcategoria: "Subcategoria",
             }}
             d={d}
-            set={set}
+            set={(next: any) => {
+              report(null);
+              set(next);
+            }}
           />
         </details>
         <small>
-          Shopee recebe palavra-chave, ID de categoria e paginação. Associe o
-          nome comercial ao ID oficial nesta regra. Demais filtros são locais.
-          Vendas da API têm período desconhecido. Valores aproximados ficam fora
-          dos filtros.
+          Ampla aceita a relevância da Shopee. Inteligente compara variações das
+          palavras. Exata exige a expressão normalizada. Shopee recebe
+          palavra-chave, ID de categoria e paginação. Associe o nome comercial
+          ao ID oficial nesta regra. Demais filtros são locais. Vendas da API
+          têm período desconhecido. Valores aproximados ficam fora dos filtros.
         </small>
+        <button
+          onClick={async () => {
+            report(null);
+            report(await call("testRule", { data: d }));
+          }}
+        >
+          Testar regra
+        </button>
+        <Report result={result} call={call} s={s} />
         <button
           className="primary"
           onClick={async () => {
+            report(null);
             await mut("profile", { id: edit.id, data: d });
             setEdit(null);
           }}
@@ -107,6 +136,7 @@ export function Rules({ s, mut, tell }: any) {
         <Plus />
         Nova regra
       </button>
+      <Report result={result} call={call} mut={mut} s={s} />
       {!s.search_profiles.length && (
         <Empty>Crie uma regra para filtrar as ofertas pendentes.</Empty>
       )}
@@ -143,7 +173,7 @@ export function Rules({ s, mut, tell }: any) {
             </small>
             {!!(r.missing || r.last?.data.faltantes)?.length && (
               <small className="warn">
-                Itens ignorados por falta de dados •{" "}
+                Catálogo local com dados ausentes •{" "}
                 {(r.missing || r.last.data.faltantes).join(", ")}
               </small>
             )}
@@ -176,11 +206,9 @@ export function Rules({ s, mut, tell }: any) {
                 <button onClick={() => start(r, true)}>Duplicar</button>
                 <button
                   onClick={async () => {
-                    tell(
-                      summary(
-                        await mut("execute", { id: r.id, summary: true }),
-                      ),
-                    );
+                    report(null);
+                    report(await mut("execute", { id: r.id, summary: true }));
+                    scrollTo(0, 0);
                   }}
                 >
                   Executar agora

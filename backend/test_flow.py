@@ -534,7 +534,10 @@ def test_discovery_and_history(monkeypatch):
     assert current()["preco"] == "16.00" and current()["afiliado"].endswith("meulink")
     start = "2035-01-01T12:00"
     call("task", start=start, value=1, unit="Hora", active=True)
-    assert tick("real", int(timestamp(start)))["existing"] == 1
+    result = tick("real", int(timestamp(start)))
+    assert (
+        result["existing"] == 2 and result["total"] + result.get("incomplete", 0) == 2
+    )
     assert tick("real", int(timestamp(start))) is None
 
 
@@ -698,3 +701,194 @@ def test_direct_delivery(monkeypatch):
         call("manual", id=pid, revision=state()["revision"], data=dict(d, **changes))
         b["revision"] = state()["revision"]
         call("prepare", 400, acknowledge=True, **b)
+
+
+def test_search_audit(monkeypatch):
+    from . import affiliate
+    from .operations import matches
+    from .scheduler import tick
+    from .domain import timestamp
+    import httpx
+
+    rates.clear()
+    call("login", name="admin", password="senha-teste-123")
+    for r in call("state")["search_profiles"]:
+        call("profile", id=r["id"], data=dict(r["data"], ativo=False))
+    call("integration", name="Shopee", action="Salvar", appId="909", secret="test-only")
+    rule = dict(
+        nome="Brinquedos", q="Brinquedos", ativo=True, markets=["Shopee"], limite=30
+    )
+    nodes = [
+        dict(
+            shopId=9999,
+            itemId=5000 + i,
+            productName="Carrinho Infantil " + str(i),
+            priceMin="150.00",
+            ratingStar="",
+            sales=None,
+        )
+        for i in range(30)
+    ]
+    attempts = []
+
+    def post(url, content, **kw):
+        q = content.decode()
+        attempts.append(q)
+        if "Eletro" in q:
+            return httpx.Response(503, request=httpx.Request("POST", url))
+        if "Erro" in q:
+            return httpx.Response(
+                200,
+                json={
+                    "errors": [
+                        {
+                            "message": "secret-value signature token",
+                            "extensions": {"code": 10020},
+                        }
+                    ]
+                },
+                request=httpx.Request("POST", url),
+            )
+        page = nodes[:15] if "page: 1" in q else nodes[15:]
+        return httpx.Response(
+            200,
+            json={"data": {"productOfferV2": {"nodes": page}}},
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr(httpx, "post", post)
+    monkeypatch.setattr(affiliate.time, "sleep", lambda n: None)
+    before = len(call("state")["products"])
+    test = call("testRule", data=rule)
+    assert test["matched"] == test["returned"] == 30 and not test["discarded"]
+    assert len(call("state")["products"]) == before
+    assert not matches(
+        rule, dict(nome="Carrinho Infantil", marketplace="Shopee"), set()
+    )
+    nodes[0]["productName"] = "Brinquedo Educativo"
+    assert call("testRule", data=dict(rule, modo="Inteligente"))["matched"] == 1
+    assert call("testRule", data=dict(rule, modo="Exata"))["total"] == 0
+    assert call("testRule", data=dict(rule, nota=4))["incomplete"] == 30
+    rid = call("profile", data=rule)
+    call("profile", data=dict(rule, nome="Eletrodomésticos", q="Eletrodomésticos"))
+    result = call("refresh", summary=True)
+    assert (
+        result["new"] == 30 and result["matched"] == 30 and result["level"] == "warning"
+    )
+    failure = next(x for x in result["rules"] if x["nome"] == "Eletrodomésticos")
+    assert [x["http"] for x in failure["attempts"]] == [503, 503]
+    bad = call("testRule", data=dict(rule, q="Erro"))
+    assert (
+        bad["level"] == "error"
+        and "secret-value" not in str(bad)
+        and bad["rules"][0]["attempts"][0]["provider"] == "10020"
+    )
+    assert call("execute", id=rid, summary=True)["existing"] == 30
+    assert len(call("state")["products"]) == before + 30
+    nodes[1] = dict(nodes[0], priceMin="80")
+    nodes[2] = dict(nodes[1])
+    nodes[3] = {}
+    nodes[4] = dict(nodes[4], priceMin="60", ratingStar="4.9")
+    nodes[5] = dict(nodes[5], priceMin="60", ratingStar="2.1")
+    rule.update(max=100, nota=4)
+    call("profile", id=rid, data=rule)
+    report = call("execute", id=rid, summary=True)
+    assert report["matched"] + report["discarded"] + report["incomplete"] == 30
+    execution = report["rules"][0]["execution"]
+    rows = [
+        x
+        for page in (1, 2)
+        for x in call("searchHistory", execution=execution, page=page)["rows"]
+    ]
+    assert len(rows) == 30 and len(set(x["id"] for x in rows)) == 30
+    item = next(
+        x
+        for x in rows
+        if x["status"] == "Fora dos critérios"
+        and x["reasons"][0]["campo"] == "Preço máximo"
+    )
+    assert item["reasons"][0] == dict(
+        campo="Preço máximo", recebido="150.00", esperado=100
+    )
+    assert not call("recoverItem", id=item["id"], profile=rid)["accepted"]
+    assert call("recoverItem", id=item["id"])["accepted"]
+    assert call("searchHistory", discarded=True)["rows"]
+    assert not call("searchHistory", space="demo", execution=execution)["rows"]
+    call("profile", id=rid, data=dict(rule, max="", nota=""))
+    for r in call("state")["search_profiles"]:
+        if r["data"]["nome"] == "Eletrodomésticos":
+            call("profile", id=r["id"], data=dict(r["data"], ativo=False))
+    start = "2038-01-01T07:00"
+    call("task", active=True, value=1, unit="Dia", start=start)
+    clock = int(timestamp(start)) + 3 * 86400 + 900
+    assert tick("real", clock, external=True)
+    assert tick("real", clock, external=True) is None
+    job = call("state")["task"]
+    assert (
+        job["trigger"] == job["last"]["time"] == clock
+        and job["lastSuccess"]
+        and job["next"] == int(timestamp(start)) + 4 * 86400
+    )
+
+
+def test_timeout_recovery_and_retention(monkeypatch):
+    import httpx
+    from .discovery import cleanup
+
+    rates.clear()
+    call("login", name="admin", password="senha-teste-123")
+    call("integration", name="Shopee", action="Salvar", appId="202", secret="fixture")
+    tries = []
+
+    def post(url, **args):
+        tries.append(url)
+        if len(tries) == 1:
+            raise httpx.ReadTimeout("authorization should never appear")
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "productOfferV2": {
+                        "nodes": [
+                            dict(
+                                shopId=987,
+                                itemId=2222,
+                                priceMin="70",
+                                productName="Carrinho",
+                            )
+                        ]
+                    }
+                }
+            },
+        )
+
+    monkeypatch.setattr(httpx, "post", post)
+    rid = call(
+        "profile", data=dict(nome="Prazo", q="Brinquedos", markets=["Shopee"], max=20)
+    )
+    result = call("execute", id=rid, summary=True)
+    rule = result["rules"][0]
+    assert rule["level"] == "warning" and rule["discarded"] == 1 and rule["externa"]
+    assert len(rule["attempts"]) == 2 and "authorization" not in str(rule)
+    execution = rule["execution"]
+    monkeypatch.setenv("HUB_SEARCH_RETENTION_DAYS", "2")
+    with engine.begin() as c:
+        c.execute(
+            update(search_items)
+            .where(search_items.c.execution == execution)
+            .values(created=now() - 90000)
+        )
+        cleanup(c)
+        assert c.scalar(
+            select(search_items.c.id).where(search_items.c.execution == execution)
+        )
+        monkeypatch.setenv("HUB_SEARCH_RETENTION_DAYS", "1")
+        cleanup(c)
+        assert not c.scalar(
+            select(search_items.c.id).where(search_items.c.execution == execution)
+        )
+        assert c.scalar(
+            select(records["search_executions"].c.id).where(
+                records["search_executions"].c.id == execution
+            )
+        )

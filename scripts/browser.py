@@ -242,7 +242,7 @@ with sync_playwright() as a:
     page.get_by_role("combobox", name="Tipo").select_option("Minuto")
     fill("Data de início", "2025-01-01T08:30")
     click("Salvar tarefa")
-    page.get_by_text("Última busca", exact=False).wait_for(timeout=16000)
+    page.get_by_text("Última tentativa", exact=False).wait_for(timeout=16000)
     assert state()["task"]["last"]["total"] == 0
     page.get_by_label("Tarefa ativa").uncheck()
     click("Salvar tarefa")
@@ -387,5 +387,46 @@ with sync_playwright() as a:
             == "Aprovado"
         )
         print("URL normalizada, integração simulada, aprovação e cópia no celular OK")
+    page.set_viewport_size({"width": 1280, "height": 800})
+    with patch.object(
+        affiliate,
+        "graphql",
+        return_value={
+            "productOfferV2": {
+                "nodes": [
+                    dict(
+                        itemId=991,
+                        shopId=992,
+                        productName="Carrinho Infantil",
+                        priceMin="150.00",
+                    )
+                ]
+            }
+        },
+    ):
+        click("Regras")
+        click("Nova regra")
+        fill("Nome da regra", "Brinquedos")
+        fill("Palavra-chave", "Brinquedos")
+        fill("Preço máximo", "100")
+        page.get_by_label("Shopee", exact=True).check()
+        before = len(state()["products"])
+        click("Testar regra")
+        click("Ver detalhes")
+        page.get_by_text("Preço máximo · recebido", exact=False).wait_for()
+        assert len(state()["products"]) == before
+        sizes("Teste sem importação")
+        click("Salvar regra")
+        page.get_by_text("Brinquedos", exact=True).first.wait_for()
+        click("Ofertas")
+        click("Buscar agora")
+        page.locator(".searchResult").first.wait_for()
+        click("Descartadas")
+        page.get_by_text("Carrinho Infantil", exact=True).first.wait_for()
+        sizes("Descartadas")
+        click("Histórico de buscas")
+        click("Ver detalhes")
+        page.locator(".searchItem").first.wait_for()
+        sizes("Histórico de buscas")
     browser.close()
 server.should_exit = True

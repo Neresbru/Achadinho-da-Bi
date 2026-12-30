@@ -287,12 +287,14 @@ export function pendingByRule(s: any, p: any) {
 }
 export function summary(r: any) {
   return [
-    r.externa
+    r.externa || r.pages || r.returned
       ? "Shopee • " + (r.returned || 0) + " retornos da API"
       : "Sem sincronização externa",
-    (r.matched || 0) + " correspondências",
-    (r.new || 0) + " novos",
-    (r.existing || 0) + " existentes",
+    (r.matched ?? r.total ?? 0) + " correspondências",
+    (r.incomplete || 0) + " para análise manual",
+    ...(r.origem === "Teste"
+      ? []
+      : [(r.new || 0) + " novos", (r.existing || 0) + " existentes"]),
     (r.repeated || 0) + " repetidos entre regras",
     (r.discarded || 0) + " descartados",
     ...(r.errors || r.erros || []),

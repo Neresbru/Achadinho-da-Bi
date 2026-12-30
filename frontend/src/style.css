@@ -1128,3 +1128,32 @@ details,
     font-size: 13px;
   }
 }
+
+.searchResult,
+.searchItem {
+  overflow-wrap: anywhere;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  display: grid;
+  gap: 8px;
+  background: var(--paper);
+}
+.searchResult.success {
+  border-left: 5px solid var(--green);
+  background: var(--mint);
+}
+.searchResult.warning {
+  border-left: 5px solid #d49b13;
+  background: color-mix(in srgb, #ffc537 14%, var(--paper));
+}
+.searchResult.error {
+  border-left: 5px solid var(--alarm);
+  background: color-mix(in srgb, #df3341 10%, var(--paper));
+}
+.searchResult pre,
+.searchItem pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.78rem;
+}

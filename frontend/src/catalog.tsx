@@ -1,3 +1,4 @@
+import { Report, SearchHistory } from "./search";
 import React, { useState } from "react";
 import {
   Heart,
@@ -10,7 +11,6 @@ import {
 } from "lucide-react";
 import {
   Fields,
-  summary,
   filters,
   fields,
   columns,
@@ -267,6 +267,7 @@ export function ProductHistory({ p, s }: any) {
 }
 export function Offers(props: any) {
   const { s, filter, mut, go, tell } = props;
+  const [result, report] = useState<any>(null);
   const [tab, choose] = useState(filter || "Pendentes"),
     [f, set] = useState<any>({}),
     [id, pick] = useState(""),
@@ -288,7 +289,8 @@ export function Offers(props: any) {
     (p: any) =>
       tab !== "Pendentes" ||
       f.todas ||
-      p.origem === "Automática" ||
+      p.recoveredAt ||
+      ["Automática", "Recuperada"].includes(p.origem) ||
       pendingByRule(s, p),
   );
   const contains = (x: string, y: string) =>
@@ -373,6 +375,38 @@ export function Offers(props: any) {
       </div>
     );
   }
+  const tabs = (
+    <div className="tabs">
+      {[
+        "Pendentes",
+        "Acompanhando",
+        "Aprovadas",
+        "Reprovadas",
+        "Descartadas",
+        "Histórico de buscas",
+      ].map((k) => (
+        <button
+          key={k}
+          aria-pressed={tab === k}
+          onClick={() => {
+            choose(k);
+            report(null);
+            select([]);
+            more(12);
+          }}
+        >
+          {k}
+        </button>
+      ))}
+    </div>
+  );
+  if (tab === "Descartadas" || tab === "Histórico de buscas")
+    return (
+      <section>
+        {tabs}{" "}
+        <SearchHistory {...props} key={tab} discarded={tab === "Descartadas"} />
+      </section>
+    );
   if (p)
     return (
       <section>
@@ -449,27 +483,14 @@ export function Offers(props: any) {
           />
           <button
             onClick={async () => {
-              tell(summary(await mut("refresh", { summary: true })));
+              report(null);
+              report(await mut("refresh", { summary: true }));
             }}
           >
             Buscar agora
           </button>
         </div>
-        <div className="tabs">
-          {["Pendentes", "Acompanhando", "Aprovadas", "Reprovadas"].map((k) => (
-            <button
-              key={k}
-              aria-pressed={tab === k}
-              onClick={() => {
-                choose(k);
-                select([]);
-                more(12);
-              }}
-            >
-              {k}
-            </button>
-          ))}
-        </div>
+        {tabs} <Report {...props} result={result} />{" "}
         <details>
           <summary>Filtros e opções</summary>
           <label>

@@ -121,11 +121,12 @@ def health():
             raise RuntimeError()
         with engine.connect() as c:
             version = c.scalar(text("SELECT version_num FROM alembic_version"))
-            if version != "002" or not c.scalar(
+            if version != "003" or not c.scalar(
                 select(settings.c.id).where(settings.c.id == "config")
             ):
                 raise RuntimeError()
             c.execute(select(media_files.c.id).limit(1))
+            c.execute(select(search_items.c.id).limit(1))
         return {"status": "ok", "database": "connected"}
     except Exception:
         return JSONResponse({"status": "unavailable", "database": "not_ready"}, 503)
@@ -139,8 +140,15 @@ def cron(request: Request):
     ):
         raise HTTPException(401, "Não autorizado.")
     with engine.begin() as c:
+        from .discovery import cleanup
+
+        cleanup(c)
         c.execute(delete(upload_parts).where(upload_parts.c.created < now() - 300))
-    return {"executed": sum(tick(space) is not None for space in ("real", "demo"))}
+    return {
+        "executed": sum(
+            tick(space, external=True) is not None for space in ("real", "demo")
+        )
+    }
 
 
 @app.get("/media/{name}")

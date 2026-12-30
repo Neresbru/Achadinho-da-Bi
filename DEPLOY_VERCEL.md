@@ -1,14 +1,17 @@
 # Achadinho da Bi na Vercel
 
-## Atualização V2 • 18/12/2026
+## Atualização da busca em instalação existente
 
-Para o projeto existente na Vercel, mantenha o preset, diretórios, comandos e variáveis atuais. **Esta versão não requer migration, provisionamento, importação ou troca de HUB_KEY.** A revisão 002 existente basta. As instruções de inicialização abaixo atendem instalações novas. O diagnóstico inicial de 16/12 é histórico.
+1. Preserve o preset, comandos, domínio, DATABASE_URL, HUB_KEY e credenciais atuais. Confira CRON_SECRET no ambiente Production. Verifique Cron Jobs na Vercel, GitHub Actions, agendadores externos e logs de GET /api/cron. Se já houver outro acionador, escolha apenas um antes de publicar. Para manter o externo, retire a entrada crons do vercel.json antes do deploy.
+2. Faça backup e ensaie a revisão 003 em uma branch do Neon. Em terminal seguro na raiz com dependências instaladas, confirme que DATABASE_URL aponta para a conexão PostgreSQL direta com TLS do destino correto. Execute **.\.venv\Scripts\python -m backend.db**. A revisão 003 acrescenta search_items para os detalhes das buscas. Confira alembic_version e compare as contagens anteriores. Não repita provisionamento, importação ou criação de administrador. Localmente o Iniciar.cmd aplica as migrações.
+3. Coordene a aplicação da mesma migração em produção com a publicação. A versão anterior espera 002 e pode retornar 503 durante a transição. Em caso de falha, preserve o banco e corrija a versão incompatível antes de reabrir o acesso. Não apague a tabela para reverter.
+4. Verifique GET /api/health com 200 e GET /api/cron sem autorização com 401. Em Regras, use Testar regra para Brinquedos em modo amplo sem filtros adicionais e depois Eletrodomésticos. Compare retornos, pendências e motivos em Ver detalhes. Execute a busca manual, confira o histórico e repita para verificar duplicações.
+5. Em Tarefa, salve a programação ativa com intervalo de 1 dia e início às 07h de Brasília na data desejada. Após a janela diária, confira nos logs o GET autorizado, a última chamada, o resultado, a última busca bem-sucedida e a próxima data. Uma chamada autorizada pode processar tarefas vencidas e gravar dados.
+6. HUB_SEARCH_RETENTION_DAYS é opcional, de 1 a 90 dias, com padrão de 1 dia. Verifique os termos da conta antes de ampliar. A próxima busca real ou chamada autorizada do cron limpa detalhes vencidos. Os resumos permanecem. Buscas antigas não ganham detalhes retroativos.
 
-1. Revise o diff e inclua os arquivos novos backend/discovery.py, frontend/src/history.tsx e frontend/release.mjs na publicação que autorizar. Mantenha o frontend e o backend no mesmo deploy. O comando de build do frontend já executa a etapa de versionamento da PWA.
-2. Confira DATABASE_URL, HUB_KEY, HUB_HOSTS e CRON_SECRET no ambiente de destino sem exportá-los. Em Preview, use uma base isolada e host autorizado. Valide /api/health, login, regras, aprovação, histórico, compartilhamento e atualização da PWA antes de promover a versão.
-3. No ambiente real, execute o teste de conexão da Shopee. Valide primeiro uma regra pequena. Confira os retornos e os registros de preço. Só depois habilite Tarefa. Configure a chamada autenticada de /api/cron conforme a seção de agendamento. A presença do segredo não garante chamadas recorrentes.
-4. Confira o plano no painel. O projeto define maxDuration de 60 segundos. A busca limita páginas e interrompe novas consultas após 32 segundos e novas gravações de produtos após 44 segundos. São limites preventivos locais sujeitos à latência da rede e do banco. Confira o resumo de lotes interrompidos. O agendamento tenta retomar a regra que ficou sem consulta. Veja os [limites de cron](https://vercel.com/docs/cron-jobs/usage-and-pricing) e de [Functions](https://vercel.com/docs/functions/limitations). Não foi possível inspecionar o plano contratado.
-5. Com uma aba da versão anterior aberta, volte ao aplicativo e confira a atualização. Versões V2 avisam quando o novo worker assume o controle. Na primeira transição de um cliente antigo, recarregue a aba manualmente se necessário. A navegação usa rede e respostas privadas ficam fora do cache. Se ocorrer regressão, reverta o deployment e mantenha os dados e a chave.
+### Evidências locais desta atualização
+
+15 testes Python, TypeScript e build Vite passaram. O teste no Edge cobriu as telas de busca. O PostgreSQL temporário com TLS preservou dados após reconexão. Em cópia SQLite, 002 para 003 manteve 32 produtos, 3 regras, 6 publicações, 43 links e 13 versões de marketing, com integridade confirmada. O build local da Vercel incluiu o cron. Faltam a conferência dos acionadores externos, migração Neon, publicação e homologação autenticada.
 
 ### Guia original para instalação
 
@@ -82,7 +85,7 @@ $env:DATABASE_URL = Read-HubSecret 'URI direta do Neon'
 $env:HUB_KEY = Read-HubSecret 'Mesma HUB_KEY configurada na Vercel'
 ```
 
-Escolha **somente uma** opção de primeiro acesso. Para preservar os dados atuais, escolha A. O comando aplica o Alembic até a revisão 002, prepara as permissões e pede a nova senha duas vezes no computador. Use uma senha exclusiva de pelo menos 16 caracteres. Não publique a senha local de teste.
+Escolha **somente uma** opção de primeiro acesso. Para preservar os dados atuais, escolha A. O comando aplica o Alembic até a revisão 003, prepara as permissões e pede a nova senha duas vezes no computador. Use uma senha exclusiva de pelo menos 16 caracteres. Não publique a senha local de teste.
 
 ### A. Importar o sistema atual, inclusive demonstração
 
@@ -129,14 +132,7 @@ Remove-Item Env:DATABASE_URL, Env:HUB_KEY, Env:HUB_SOURCE_KEY, Env:HUB_INITIAL_P
 
 No Windows o processo mantém o verificador de cinco segundos. Uma Function não deve manter um processo contínuo. Em produção, o endpoint **GET /api/cron** valida `Authorization: Bearer <CRON_SECRET>`, consulta os horários armazenados e usa bloqueio de linha no PostgreSQL. Verifica separadamente real e demo, executa apenas tarefas vencidas e preserva o intervalo após interrupções. A busca manual independe desse gatilho.
 
-**É necessário configurar um acionador.** O vercel.json entregue não impõe um cron por minuto a projetos Hobby, que rejeitam essa frequência. Escolha uma das opções.
-
-- Para manter todas as frequências, use um agendador HTTPS externo confiável que chame a URL de produção a cada minuto com o cabeçalho de autorização guardado como segredo. Não coloque o segredo na URL.
-- Em plano Vercel que aceite agendamento por minuto, adicione a propriedade abaixo no nível superior de vercel.json, com a vírgula de separação adequada, e publique novamente. Vercel Cron envia o segredo configurado em CRON_SECRET. Não habilite dois acionadores ao mesmo tempo.
-
-```json
-"crons": [{ "path": "/api/cron", "schedule": "* * * * *" }]
-```
+O vercel.json inclui GET /api/cron com agendamento diário 0 10 * * * em UTC. O [cron da Vercel](https://vercel.com/docs/cron-jobs/manage-cron-jobs) envia CRON_SECRET como Bearer. A janela no [Hobby](https://vercel.com/docs/cron-jobs/usage-and-pricing) vai de 07h a 07h59 de Brasília. O agendamento entra em vigor na publicação de produção.
 
 No Hobby, o cron nativo é diário e a execução pode variar dentro da hora. Ele não atende tarefas horárias ou por minuto. Horários informados no aplicativo usam America/Sao_Paulo. O servidor registra os instantes em epoch. Chamadas sem tarefa vencida também consomem recursos do provedor e do banco. Verifique custos antes de ativar. Redis, Celery e Vercel Services não são necessários.
 
@@ -146,7 +142,7 @@ No Hobby, o cron nativo é diário e a execução pode variar dentro da hora. El
 |---|---|
 | [Página inicial](https://achadinho-da-bi.vercel.app/) | 200, HTML e tela de login |
 | [Demonstração](https://achadinho-da-bi.vercel.app/?demo) | Mesma interface com dados de demonstração após login |
-| [Saúde](https://achadinho-da-bi.vercel.app/api/health) | 200 com `{"status":"ok","database":"connected"}` se a configuração e o esquema 002 estiverem prontos |
+| [Saúde](https://achadinho-da-bi.vercel.app/api/health) | 200 com `{"status":"ok","database":"connected"}` se a configuração e o esquema 003 estiverem prontos |
 | [OpenAPI](https://achadinho-da-bi.vercel.app/openapi.json) e [documentação](https://achadinho-da-bi.vercel.app/docs) | Contrato JSON e documentação FastAPI |
 | GET /api/products e GET /api/task | 401 sem sessão, 200 após login |
 | POST /api/login | JSON com name e password, cabeçalho X-Hub com valor 1, cookie Secure, HttpOnly e SameSite Strict em produção |

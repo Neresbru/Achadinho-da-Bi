@@ -175,8 +175,13 @@ with client:
         saved["externo"] == "123:456"
         and saved["desconto"] == 15
         and saved["afiliado"] == preview["afiliado"]
-        and saved["confirmado"] and saved["linkOficial"]
+        and saved["confirmado"]
+        and saved["linkOficial"]
     )
+    history = post("searchHistory")["rows"]
+    assert history and post("state")["task"]["trigger"]
+    assert any(post("searchHistory", execution=r["execution"])["rows"] for r in history)
+    print("Histórico de buscas e acionamento externo no PostgreSQL OK")
     print("Persistência da oferta Shopee OK")
     post("user", name="operador", password=secret, role="Operador")
     post("logout")

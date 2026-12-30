@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { CalendarClock } from "lucide-react";
 import { date } from "./ui";
 
-function nextMinute() {
+function nextMinute(daily = false) {
   const fmt = new Intl.DateTimeFormat("sv-SE", {
     timeZone: "America/Sao_Paulo",
     year: "numeric",
@@ -12,13 +12,23 @@ function nextMinute() {
     minute: "2-digit",
     hourCycle: "h23",
   });
-  return fmt.format(new Date(Date.now() + 60000)).replace(" ", "T");
+  const value = fmt.format(new Date(Date.now() + 60000)).replace(" ", "T");
+  if (!daily) return value;
+  return (
+    fmt
+      .format(new Date(Date.now() + (value.slice(11) > "07:00" ? 86400000 : 0)))
+      .slice(0, 10) + "T07:00"
+  );
 }
 export function Task({ s, mut, tell }: any) {
   const [current, setCurrent] = useState(s.task || {});
   const [value, setValue] = useState(String(current.value ?? 1));
-  const [unit, setUnit] = useState(current.unit || "Hora");
-  const [start, setStart] = useState(current.start || nextMinute());
+  const [unit, setUnit] = useState(
+    current.unit || (s.externalScheduler ? "Dia" : "Hora"),
+  );
+  const [start, setStart] = useState(
+    current.start || nextMinute(s.externalScheduler),
+  );
   const [active, setActive] = useState(current.active ?? true);
   const [saving, setSaving] = useState(false);
   const [offline, warn] = useState(false);
@@ -60,11 +70,13 @@ export function Task({ s, mut, tell }: any) {
         active,
       });
       setCurrent(res);
-      tell(active ? "Busca agendada." : "Tarefa pausada.");
+      tell(active ? "Programação salva." : "Tarefa pausada.");
     } finally {
       setSaving(false);
     }
   }
+  const delayed =
+    current.active && current.next && Date.now() / 1000 > current.next;
   const last = current.last;
   const interval =
     Number(value) === 1
@@ -80,9 +92,11 @@ export function Task({ s, mut, tell }: any) {
           {!current.start
             ? "Não configurada"
             : current.active
-              ? s.externalScheduler
-                ? "Programada"
-                : "Ativa"
+              ? delayed
+                ? "Em atraso"
+                : s.externalScheduler
+                  ? "Programada"
+                  : "Ativa"
               : "Pausada"}
         </em>
       </div>
@@ -96,6 +110,12 @@ export function Task({ s, mut, tell }: any) {
           ? "Demonstração sem acesso externo."
           : "Busca pela API de afiliados da Shopee."}
       </p>
+      {delayed && (
+        <p className="searchResult warning">
+          Execução vencida. Confira o acionador e o horário programado. O cron
+          diário pode ocorrer até 07h59.
+        </p>
+      )}
       <form onSubmit={save} className="taskForm">
         <div className="row">
           <label>
@@ -142,6 +162,13 @@ export function Task({ s, mut, tell }: any) {
           />{" "}
           Tarefa ativa
         </label>
+        {s.externalScheduler && (
+          <p className="searchResult warning">
+            O cron padrão da Vercel Hobby chama uma vez por dia, entre 07h e
+            07h59 de Brasília. Horários diferentes e frequências menores
+            dependem de outro acionador. Só tarefas vencidas executam.
+          </p>
+        )}
         <button disabled={saving} className="primary">
           Salvar tarefa
         </button>
@@ -155,9 +182,9 @@ export function Task({ s, mut, tell }: any) {
         <p>
           {!s.triggerSecret
             ? "CRON_SECRET ausente ou insuficiente"
-            : last?.time
+            : current.trigger
               ? "Último acionamento registrado em " +
-                date(last.time) +
+                date(current.trigger) +
                 " • confira a recorrência externa"
               : "Acionador externo ainda não confirmado"}
         </p>
@@ -167,9 +194,19 @@ export function Task({ s, mut, tell }: any) {
           Próxima busca<b>{date(current.next)}</b>
         </div>
       )}
+      <small>
+        Última execução bem-sucedida ·{" "}
+        {current.lastSuccess
+          ? date(current.lastSuccess)
+          : "Ainda não registrada"}
+      </small>
       {last && (
-        <div>
-          Última busca · {date(last.time)}
+        <div
+          className={
+            "searchResult " + (last.level || (last.error ? "error" : "warning"))
+          }
+        >
+          Última tentativa · {date(last.time)}
           <small>
             {last.seconds ?? "—"} s · {last.returned ?? "—"} retornos ·{" "}
             {last.new || 0} importadas

@@ -12,6 +12,10 @@ def number(value):
 
 
 def validate_rule(d):
+    require(
+        d.get("modo") in (None, "", "Ampla", "Inteligente", "Exata"),
+        "Modalidade inválida.",
+    )
     if d.get("categoryId"):
         require(
             re.fullmatch("[1-9][0-9]{0,8}", str(d["categoryId"])),
@@ -63,45 +67,78 @@ def validate_rule(d):
             require(number(d[a]) <= number(d[b]), "O mínimo não pode superar o máximo.")
 
 
-def matches(d, p, missing):
-    markets = d.get("markets", [d["marketplace"]] if d.get("marketplace") else [])
-    if markets and p["marketplace"] not in markets:
-        return False
+def stems(value):
+    words = set()
+    for word in re.findall("[a-z0-9]+", norm(value)):
+        if len(word) > 3:
+            for end, base in (
+                ("oes", "ao"),
+                ("aes", "ao"),
+                ("ais", "al"),
+                ("eis", "el"),
+                ("res", "r"),
+                ("zes", "z"),
+                ("ns", "m"),
+                ("s", ""),
+            ):
+                if word.endswith(end):
+                    word = word[: -len(end)] + base
+                    break
+        words.add(word)
+    return words
+
+
+def check_rule(d, p, external=False):
+    """Only the page requested for this exact rule can rely on provider relevance."""
+    failed = []
+    absent = []
+
+    def check(label, actual, expected, ok):
+        if actual in (None, "", [], "Não informada"):
+            absent.append(dict(campo=label, recebido=None, esperado=expected))
+        elif not ok:
+            failed.append(dict(campo=label, recebido=actual, esperado=expected))
+
+    markets = d.get("markets") or ([d["marketplace"]] if d.get("marketplace") else [])
+    if markets:
+        check("Marketplace", p["marketplace"], markets, p["marketplace"] in markets)
     for k in ("categoria", "subcategoria"):
         if k == "categoria" and p["marketplace"] == "Shopee" and d.get("categoryId"):
-            if str(d["categoryId"]) not in p.get("categoryIds", []):
-                return False
-            continue
-        if (
-            k == "categoria"
-            and d.get(k)
-            and p[k].startswith("Shopee ID ")
-            and not d.get("categoryId")
-        ):
-            missing.add("Mapeie a categoria pelo ID Shopee")
-            return False
-        if norm(d.get(k, "")) not in norm(p[k]):
-            return False
-    text = norm(" ".join(p[k] for k in ("nome", "marca", "descricao", "categoria")))
-    if norm(d.get("q", "")) not in text or any(
-        x in text for x in norm(d.get("excluir", "").replace(",", " ")).split()
-    ):
-        return False
-    if (
-        d.get("cupom")
-        and not p["cupom"]
-        or d.get("disponivel")
-        and p["disponibilidade"] != "Disponível"
-    ):
-        return False
-    for k, key in (
-        ("min", "preco"),
-        ("max", "preco"),
-        ("minSales", "vendas"),
-        ("maxSales", "vendas"),
-        ("nota", "nota"),
-        ("avaliacoes", "avaliacoes"),
-        ("desconto", "desconto"),
+            ids = p.get("categoryIds", [])
+            check("ID de categoria", ids, d["categoryId"], str(d["categoryId"]) in ids)
+        elif norm(d.get(k, "")):
+            v = p.get(k) or ""
+            if v.startswith("Shopee ID "):
+                v = ""
+            check(k, v, d[k], norm(d[k]) in norm(v))
+    text = norm(
+        " ".join(p.get(k) or "" for k in ("nome", "marca", "descricao", "categoria"))
+    )
+    q = norm(d.get("q", ""))
+    mode = d.get("modo") or "Ampla"
+    if q and not (external and mode == "Ampla"):
+        ok = stems(q) <= stems(text) if mode == "Inteligente" else q in text
+        check("Palavra-chave", text, q, ok)
+    for x in norm(d.get("excluir", "").replace(",", " ")).split():
+        if x in text:
+            check("Termo excluído", x, "ausente", False)
+    if d.get("cupom"):
+        check("Cupom", p.get("cupom"), "informado", bool(p.get("cupom")))
+    if d.get("disponivel"):
+        check(
+            "Disponibilidade",
+            p.get("disponibilidade"),
+            "Disponível",
+            p.get("disponibilidade") == "Disponível",
+        )
+    for k, key, label in (
+        ("min", "preco", "Preço mínimo"),
+        ("max", "preco", "Preço máximo"),
+        ("minSales", "vendas", "Vendas mínimas"),
+        ("maxSales", "vendas", "Vendas máximas"),
+        ("nota", "nota", "Avaliação mínima"),
+        ("avaliacoes", "avaliacoes", "Quantidade de avaliações"),
+        ("desconto", "desconto", "Desconto mínimo"),
     ):
         if d.get(k) in (None, ""):
             continue
@@ -111,18 +148,30 @@ def matches(d, p, missing):
                 "Acumuladas": "acumuladas",
                 "Cadastro": "vendas",
             }.get(d.get("metrica", "API"), "vendas_api")
-        if p.get(key) == None:
-            missing.add(p["marketplace"] + " • " + key)
-            return False
-        a, b = number(p[key]), number(d[k])
-        if (k.startswith("max") and a > b) or (not k.startswith("max") and a < b):
-            return False
-    return True
+            label += " • " + key
+        v = p.get(key)
+        ok = v not in (None, "") and (
+            number(v) <= number(d[k])
+            if k.startswith("max")
+            else number(v) >= number(d[k])
+        )
+        check(label, v, d[k], ok)
+    return failed, absent
 
 
-def evaluate(d, ps):
+def matches(d, p, missing, external=False):
+    failed, absent = check_rule(d, p, external)
+    missing.update(p["marketplace"] + " • " + x["campo"] for x in absent)
+    return not failed and not absent
+
+
+def evaluate(d, ps, external=False):
     missing = set()
-    found = [p for p in ps if matches(d, p, missing)]
+    found = [p for p in ps if matches(d, p, missing, external)]
+    return ordered(d, found), sorted(missing)
+
+
+def ordered(d, found):
     order = {
         "Menor preço": "preco",
         "Maior nota": "nota",
@@ -138,13 +187,20 @@ def evaluate(d, ps):
             ),
             reverse=order != "preco",
         )
-    return [
-        p["id"] for p in found[: int(number(d.get("limite") or len(found)))]
-    ], sorted(missing)
+    return [p["id"] for p in found[: int(number(d.get("limite") or len(found)))]]
 
 
 def overview(h, out):
-    logs = h.get("search_executions")
+    t = records["search_executions"]
+    logs = [
+        dict(row)
+        for row in h.c.execute(
+            select(t)
+            .where(t.c.space == h.space)
+            .order_by(t.c.created.desc(), t.c.id)
+            .limit(100)
+        ).mappings()
+    ]
     jobs = h.get("synchronization_jobs")
     out["lastSync"] = next(
         (x["created"] for x in jobs if x["data"].get("externa")), None
@@ -164,6 +220,18 @@ def overview(h, out):
         )
         if rule["data"].get("ativo"):
             ids, rule["missing"] = evaluate(rule["data"], out["products"])
+            last = (rule["last"] or {}).get("data", {})
+            params = last.get("params", {})
+            if (
+                norm(params.get("q", "")) == norm(rule["data"].get("q", ""))
+                and (rule["data"].get("modo") or "Ampla") == "Ampla"
+            ):
+                ids.extend(
+                    p["id"]
+                    for p in out["products"]
+                    if p["id"] in last.get("ids", [])
+                    and matches(rule["data"], p, set(), external=True)
+                )
             for p in out["products"]:
                 if p["id"] in ids:
                     p["rules"].append(rule["data"]["nome"])

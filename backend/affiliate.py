@@ -3,6 +3,10 @@
 import hashlib, ipaddress, json, re, socket, time
 from urllib.parse import urljoin, urlsplit, parse_qs
 import httpx
+from contextvars import ContextVar
+
+trace = ContextVar("shopee_attempt", default=None)
+
 
 OFFLINE = "Serviço indisponível"
 
@@ -18,6 +22,10 @@ FULL = {"shopee.com.br", "www.shopee.com.br", "m.shopee.com.br"}
 
 class AffiliateError(ValueError):
     """Only safe, local messages may reach logs or the browser."""
+
+
+class TemporaryFailure(AffiliateError):
+    """A read-only page request may be retried within the same budget."""
 
 
 class RateLimit(AffiliateError):
@@ -127,27 +135,41 @@ def graphql(credentials, query):
         "Content-Type": "application/json",
         "Authorization": f"SHA256 Credential={app}, Timestamp={ts}, Signature={signature}",
     }
+    current = trace.get()
     try:
         response = httpx.post(
             "https://open-api.affiliate.shopee.com.br/graphql",
             content=body,
             headers=headers,
-            timeout=7,
+            timeout=7 if current is None else 4,
             trust_env=False,
             follow_redirects=False,
         )
+        status = response.status_code
+        if current is not None:
+            current["http"] = status
+        if status in (408, 500, 502, 503, 504):
+            if response.headers.get("retry-after"):
+                raise RateLimit("Aguarde o prazo solicitado pelo provedor.")
+            raise TemporaryFailure("Erro temporário HTTP " + str(status))
         if response.status_code == 429:
             raise RateLimit(OFFLINE)
         if response.status_code == 401:
             raise AffiliateError(INVALID)
         if response.status_code == 403:
             raise AffiliateError(PENDING)
-        if response.status_code != 400:
-            response.raise_for_status()
+        if not response.is_success and status != 400:
+            raise AffiliateError("Falha HTTP " + str(status))
         result = response.json()
         if result.get("errors"):
             err = result["errors"][0]
             msg = str(err).lower()
+            code = str((err.get("extensions") or {}).get("code", err.get("code", "")))
+            if current is not None and re.fullmatch(
+                r"-?\d{1,10}|BAD_USER_INPUT|GRAPHQL_VALIDATION_FAILED|INTERNAL_SERVER_ERROR|UNAUTHENTICATED|FORBIDDEN",
+                code,
+            ):
+                current["provider"] = code
             if "rate limit" in msg or "too many requests" in msg:
                 raise RateLimit(OFFLINE)
             if any(
@@ -181,21 +203,24 @@ def graphql(credentials, query):
                 )
             ):
                 raise AffiliateError(UNSUPPORTED)
-            raise AffiliateError(OFFLINE)
+            if code == "INTERNAL_SERVER_ERROR":
+                raise TemporaryFailure("Erro interno da API GraphQL.")
+            raise AffiliateError("Consulta rejeitada pela API GraphQL.")
         if response.is_success and isinstance(result.get("data"), dict):
             return result["data"]
     except AffiliateError:
         raise
-    except (
-        httpx.HTTPError,
-        ValueError,
-        TypeError,
-        AttributeError,
-        IndexError,
-        KeyError,
-    ):
-        pass
-    raise AffiliateError(OFFLINE)
+    except httpx.TimeoutException:
+        raise TemporaryFailure("Tempo de resposta excedido.") from None
+    except (httpx.NetworkError, httpx.RemoteProtocolError):
+        raise TemporaryFailure("Conexão interrompida.") from None
+    except httpx.HTTPError:
+        raise AffiliateError("Falha no transporte HTTP.") from None
+    except (ValueError, TypeError, AttributeError, IndexError, KeyError):
+        raise AffiliateError("Resposta inválida da API.") from None
+    raise AffiliateError(
+        "Resposta sem dados GraphQL." if current is not None else OFFLINE
+    )
 
 
 def offers(credentials, args, fields):
@@ -205,10 +230,8 @@ def offers(credentials, args, fields):
     )
     nodes = data.get("productOfferV2") or {}
     nodes = nodes.get("nodes") if isinstance(nodes, dict) else None
-    if not isinstance(nodes, list) or any(
-        not isinstance(n, dict) or not n.get("itemId") for n in nodes
-    ):
-        raise AffiliateError(OFFLINE)
+    if not isinstance(nodes, list):
+        raise AffiliateError("Resposta sem lista de ofertas.")
     return nodes
 
 
@@ -222,7 +245,10 @@ def details(credentials, pair):
         OFFER_FIELDS,
     )
     for n in nodes:
-        if (str(n.get("shopId")), str(n["itemId"])) != pair:
+        if (
+            not isinstance(n, dict)
+            or (str(n.get("shopId")), str(n.get("itemId"))) != pair
+        ):
             continue
         product = normalize(n)
         if not product.get("afiliado") or product["afiliado"] == product["url"]:
@@ -277,12 +303,18 @@ def normalize(n):
         if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", value):
             if key in ("vendas_api", "desconto_informado") and not value.isdigit():
                 continue
+            if key == "nota" and not 0 < float(value) <= 5:
+                continue
+            if key == "desconto_informado" and int(value) > 100:
+                continue
             if key == "preco" and float(value) <= 0:
                 continue
             product[key] = value
     if isinstance(n.get("productCatIds"), list) and n["productCatIds"]:
         product["categoria"] = "Shopee ID " + " / ".join(map(str, n["productCatIds"]))
-    if isinstance(n.get("imageUrl"), str) and n["imageUrl"].startswith("https://"):
+    if isinstance(n.get("imageUrl"), str) and re.fullmatch(
+        r"https://[a-zA-Z0-9.-]+/[^\s\\]{1,2850}", n["imageUrl"]
+    ):
         product["imagem"] = n["imageUrl"]
     if n.get("offerLink"):
         try:
@@ -292,6 +324,8 @@ def normalize(n):
         else:
             product["afiliado"] = n["offerLink"]
     product["url"] = "https://shopee.com.br/product/" + shop + "/" + item
+    if product.get("afiliado") == product["url"]:
+        product.pop("afiliado", None)
     return product
 
 

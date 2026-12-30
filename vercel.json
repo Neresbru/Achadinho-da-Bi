@@ -4,6 +4,7 @@
   "installCommand": "npm ci --prefix frontend",
   "buildCommand": "npm --prefix frontend run build",
   "outputDirectory": "frontend/dist",
+  "crons": [{ "path": "/api/cron", "schedule": "0 10 * * *" }],
   "functions": {
     "api/handler.py": {
       "includeFiles": "backend/**",

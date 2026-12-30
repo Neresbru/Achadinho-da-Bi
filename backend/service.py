@@ -370,6 +370,15 @@ class Hub:
             "clear",
         ):
             require(self.admin, "Acesso administrativo necessário.")
+        if op == "searchHistory":
+            return discovery.history(self, b)
+        if op == "testRule":
+            validate_rule(b["data"])
+            return discovery.search(
+                self, [dict(id="preview", data=b["data"])], False, True
+            )
+        if op == "recoverItem":
+            return discovery.recover(self, b)
         self.log("audit_logs", {"ação": op, "registro": str(id or "")[:50]})
         if op in (
             "manual",
