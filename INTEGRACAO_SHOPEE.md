@@ -28,11 +28,11 @@ O estado mostrado em Integrações reflete o último teste explícito. Repita o 
 
 ## Novo Marketing
 
-- Cole a URL e clique em **Buscar produto**. O catálogo local tem prioridade para preservar vínculos e edições. Produtos já cadastrados são reabertos sem sincronização automática.
+- Cole a URL e clique em **Buscar produto**. O catálogo local tem prioridade para preservar vínculos e edições. Ao reabrir produtos Shopee com identificador e integração configurada, o editor solicita atualização. Confira o aviso se a consulta falhar.
 - São reconhecidos /product/loja/item, /opaanlp/loja/item, nomes terminados em -i.loja.item e os parâmetros shopid e itemid. O identificador externo usa loja:item. O resolvedor aceita s.shopee.com.br e shope.ee por HTTPS, valida cada destino, limita saltos e fixa um IP público validado mantendo Host e verificação TLS. Não envia credenciais aos links, não interpreta HTML nem executa JavaScript. Se houver bloqueio ou redirecionamento não reconhecido, cole a página completa.
 - A busca usa productOfferV2 por itemId e confere shopId e itemId na resposta. A ausência de oferta elegível não comprova falta de estoque. Revise nome, imagem, preço mínimo entre variantes, desconto, IDs de categoria, avaliação e vendas. O preço máximo de uma variante não é preço original. Ao informar preço original, o desconto calculado pelos preços prevalece.
-- Complete manualmente preço original, descrição, disponibilidade, cupom e demais informações ausentes. Confira a variante antes de aprovar. Os dados adicionais ficam em **Foto e informações adicionais**.
-- Um link curto colado ou com indicação de rastreamento é mantido como candidato e precisa ser conferido. Um link curto comum pode não atribuir comissão. Confira a conta e substitua manualmente se necessário. Para uma página comum, o sistema aproveita offerLink quando fornecido. Se o campo estiver vazio e o teste tiver passado, **Gerar link Shopee** solicita generateShortLink para a página canônica do produto aprovado. A operação não substitui vínculo salvo. Confirme o apelido e o link antes de compartilhar.
+- O campo rápido de preço original é opcional. Em **Editar informações** ficam os detalhes. Se a disponibilidade for desconhecida, confirme ciência ao aprovar. A decisão permanece registrada com usuário e horário sem transformar o estoque em disponível.
+- A identificação usa loja e item. O link de consulta é reconstruído sem os parâmetros recebidos. A entrada colada não é copiada para o campo de afiliado. O backend usa offerLink da resposta autenticada ou solicita generateShortLink para a URL canônica na consulta individual. A confirmação automática de ofertas novas depende de uma resposta da integração ou de comprovante criptografado com prazo de uma hora, vinculado ao usuário, à aplicação e à oferta consultada. Vínculos existentes são preservados. Confira a conta e o endereço dos links preenchidos manualmente.
 - Selecione a rede e gere três textos. A OpenAI ativa recebe apenas a chamada para reescrita. O servidor mantém os fatos do produto e anexa o link. Falha ou saída inválida aciona os modelos locais. A IA não preenche o cadastro. Revise sempre o texto e os dados antes de compartilhar.
 - Para recarregar o produto, use Atualizar dados do produto. A sincronização preserva o link salvo e as decisões da oferta. Não há consulta independente de estoque ou comissões.
 
@@ -63,9 +63,15 @@ Em Regras escolha API, Acumuladas ou Cadastro para as vendas Shopee. Os filtros 
 
 Não foi identificada fonte autorizada de afiliados que garanta preço anterior, acumulado, período de sales ou estoque para qualquer anúncio. A documentação autenticada e a resposta real da conta continuam necessárias. Não usamos APIs privadas da vitrine, endpoints de vendedor sem permissão ou estimativas.
 
+## Conferência do patinete em 29/12/2026
+
+O [anúncio do patinete](https://shopee.com.br/product/1833054169/22395077082) redirecionou para verificação de tráfego. A documentação da conta exigiu login. O ambiente de desenvolvimento não tem a sessão de produção. Os valores relatados pelo operador permanecem sem confirmação independente.
+
+A seleção atual de productOfferV2 solicita priceMin e priceDiscountRate. Não há um campo de preço anterior confirmado nessa seleção. O desconto arredondado não permite recuperar o preço original único e priceMax pode corresponder a outra variante. Não foi confirmada outra fonte autorizada para esse valor. Confira a variante na loja e informe o preço anterior no editor se estiver disponível. Sem confirmação, a mensagem omite o preço anterior. Para a homologação em produção, compare os campos sanitizados da consulta com a variante e confira a atribuição do link na conta.
+
 ## Validação
 
-- Doze testes passaram com python -m pytest -q. Cobrem identificação, assinatura sobre os bytes enviados, redirecionamentos, IPs privados, autenticação, falta de oferta, vínculos, geração e permissões. Os retornos autenticados são simulados.
+- Treze testes passaram com python -m pytest -q. Cobrem identificação, assinatura sobre os bytes enviados, redirecionamentos, IPs privados, autenticação, falta de oferta, vínculos, geração e permissões. Os retornos autenticados são simulados.
 - npm test e npm run build passaram. O teste scripts/browser.py passou no Edge com preenchimento simulado, edição manual, marketing e reinício. O Vite emitiu avisos sobre diretivas do lucide-react e o pytest avisou sobre a futura mudança do cliente de testes Starlette.
 - scripts/check_cloud.py passou em PostgreSQL temporário com TLS. A oferta de teste persistiu após renovar a conexão, com identificador, desconto e link sem confirmação automática. Também passaram importação, recriptografia, autenticação, rotas e permissões.
 - O build local vercel build --prod em cópia isolada terminou com código zero. O mapa da Function Python inclui backend/affiliate.py. Não houve deploy nem acesso ao Neon de produção.

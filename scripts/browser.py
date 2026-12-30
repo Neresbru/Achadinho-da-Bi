@@ -125,12 +125,11 @@ with sync_playwright() as a:
     fill("Nome do produto", "Produto interno")
     fill("Preço promocional (R$)", "29,99")
     fill("Preço original (R$)", "49")
-    page.get_by_role("combobox", name="Disponibilidade").select_option("Disponível")
-    page.get_by_text("Foto e informações adicionais").click()
+    page.get_by_text("Editar informações", exact=True).click()
     page.locator("input[type=file]").first.set_input_files("frontend/public/icon.png")
     page.wait_for_timeout(300)
     sizes("Cadastro")
-    click("Confirmar informações")
+    click("Gerar marketing")
     fill("Link de afiliado", "https://s.shopee.com.br/teste-interno?x=123&y=4")
     fill("Apelido da conta", "Conta de teste")
     click("Confirmar link")
@@ -140,15 +139,12 @@ with sync_playwright() as a:
     page.get_by_text("Editar texto", exact=False).first.click()
     page.locator("textarea:visible").first.press("End")
     page.locator("textarea:visible").first.press_sequentially("!")
-    page.get_by_text("Personalizar publicidade", exact=True).click()
+    page.get_by_text("Personalizar imagem", exact=True).click()
     click("Salvar arte")
-    page.locator('img[alt="Arte salva"]').wait_for()
+    page.get_by_text("Usar arte salva", exact=False).wait_for()
     sizes("Editor")
-    page.get_by_text("Conferi o preço", exact=False).click()
-    page.get_by_text("Revisei o texto", exact=False).click()
-    click("Aprovar marketing")
-    sizes("Histórico aprovado")
-    click("Copiar publicidade")
+    page.get_by_text("Estou ciente", exact=False).click()
+    click("Aprovar e copiar publicidade")
     for _ in range(50):
         if page.evaluate("Boolean(window.copied?.includes('x=123&y=4'))"):
             break
@@ -162,9 +158,29 @@ with sync_playwright() as a:
         )
 
     assert not state()["publications"]
-    click("Compartilhar com imagem")
+    page.get_by_text("Publicidade aprovada e copiada.", exact=True).wait_for()
+    assert page.locator("h1").inner_text() == "Novo Marketing"
+    assert state()["products"][0]["disponibilidade"] == "Não informada"
+    click("Aprovar e compartilhar")
+    page.get_by_text("Compartilhamento registrado.", exact=False).first.wait_for()
     assert page.evaluate("window.shared===window.copied")
     assert not state()["publications"]
+
+    page.evaluate(
+        "window.originalCopy=navigator.clipboard.writeText;navigator.clipboard.writeText=async()=>{throw Error('blocked')};void 0"
+    )
+    click("Aprovar e copiar publicidade")
+    page.get_by_text("Toque em Copiar texto", exact=False).wait_for()
+    page.evaluate("navigator.clipboard.writeText=window.originalCopy;void 0")
+    click("Copiar texto")
+    page.get_by_text("Publicidade copiada.", exact=True).wait_for()
+    assert not state()["publications"]
+    click("Histórico de Marketing")
+    click("Visualizar publicidade")
+    sizes("Histórico aprovado")
+    assert (
+        page.locator(".adPreview a").first.get_attribute("href").endswith("x=123&y=4")
+    )
     click("Registrar divulgação")
     page.get_by_role("alert").filter(has_text="Publicação registrada. ×").wait_for()
     page.wait_for_timeout(400)
@@ -307,5 +323,69 @@ with sync_playwright() as a:
     click("Histórico de Marketing")
     page.get_by_text("2 registros").wait_for()
     print("reinício OK")
+    from unittest.mock import patch
+    from backend import affiliate
+
+    def post(op, body):
+        return page.evaluate(
+            """async ([op,b])=>{const r=await fetch('/api/'+op,{method:'POST',headers:{'X-Hub':'1','Content-Type':'application/json'},body:JSON.stringify(b)});if(!r.ok)throw Error(await r.text());return r.json()}""",
+            [op, body],
+        )
+
+    post(
+        "integration",
+        dict(name="Shopee", action="Salvar", appId="123", secret="test-fixture"),
+    )
+    target = os.environ.get(
+        "TEST_SHOPEE_URL", "https://shopee.com.br/product/4444/5555"
+    )
+    shop, item = affiliate.ids(target)
+    sample = dict(
+        itemId=item,
+        shopId=shop,
+        productName="Produto de teste da integração",
+        priceMin="15.00",
+        priceDiscountRate=25,
+        imageUrl="https://example.org/test.png",
+        offerLink="https://s.shopee.com.br/officialTest",
+    )
+    page.route(
+        "https://example.org/test.png",
+        lambda route: route.fulfill(
+            path="frontend/public/icon.png",
+            content_type="image/png",
+            headers={"Access-Control-Allow-Origin": "*"},
+        ),
+    )
+    with patch.object(
+        affiliate, "graphql", return_value={"productOfferV2": {"nodes": [sample]}}
+    ):
+        click("Novo Marketing")
+        fill("Link do produto", target + "?affiliate_id=third")
+        click("Buscar produto")
+        fill("Preço original (R$)", "20")
+        click("Gerar marketing")
+        page.locator(".adPreview").wait_for()
+        assert page.locator(".adPreview del").inner_text() == "De R$ 20,00"
+        assert page.locator(".adPreview a").get_attribute("href") == sample["offerLink"]
+        page.get_by_text("Estou ciente", exact=False).click()
+        page.set_viewport_size({"width": 375, "height": 780})
+        page.evaluate("window.scrollTo(0,document.body.scrollHeight)")
+        page.wait_for_timeout(400)
+        assert page.evaluate(
+            "document.querySelector('.delivery').getBoundingClientRect().bottom<=document.querySelector('nav').getBoundingClientRect().top+1"
+        )
+        click("Aprovar e copiar publicidade")
+        page.get_by_text("Publicidade aprovada e copiada.", exact=True).wait_for()
+        assert page.evaluate(
+            "window.copied.includes('officialTest')&&!window.copied.includes('third')"
+        )
+        assert (
+            next(p for p in state()["products"] if p["externo"] == shop + ":" + item)[
+                "marketing"
+            ]
+            == "Aprovado"
+        )
+        print("URL normalizada, integração simulada, aprovação e cópia no celular OK")
     browser.close()
 server.should_exit = True

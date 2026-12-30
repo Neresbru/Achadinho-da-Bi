@@ -88,7 +88,7 @@ export function Importer({ s, mut, call }: any) {
 }
 
 import { situation, pendingByRule, watching } from "./ui";
-export function ProductForm({ p, mut, marketing, onDone }: any) {
+export function ProductForm({ p, mut, marketing, onDone, quick }: any) {
   const [d, set] = useState<any>(
     Object.fromEntries(
       Object.keys(fields).map((k) => [
@@ -103,15 +103,19 @@ export function ProductForm({ p, mut, marketing, onDone }: any) {
     : p?.sync
       ? ["url", "externo", ...(correct ? [] : p.apiFields || [])]
       : [];
-  const primary = [
-    "marketplace",
-    "nome",
-    "preco",
-    "original",
-    "desconto_informado",
-    "disponibilidade",
-    "validade",
-  ];
+  const primary = quick
+    ? ["original"]
+    : marketing
+      ? ["marketplace", "nome", "preco", "original"]
+      : [
+          "marketplace",
+          "nome",
+          "preco",
+          "original",
+          "desconto_informado",
+          "disponibilidade",
+          "validade",
+        ];
   const schema = (keys: string[]) =>
     Object.fromEntries(keys.map((k) => [k, fields[k]]));
   const save = async () => {
@@ -147,51 +151,63 @@ export function ProductForm({ p, mut, marketing, onDone }: any) {
         d={d}
         set={set}
       />
-      <details>
-        <summary>Foto e informações adicionais</summary>
-        <label>
-          Enviar imagem
-          <input
-            type="file"
-            disabled={locked.includes("imagem")}
-            accept="image/png,image/jpeg,image/webp"
-            onChange={async (e) =>
-              set({ ...d, imagem: await fileData(e.target.files![0]) })
-            }
+      {!quick && (
+        <details>
+          <summary>
+            {marketing ? "Editar informações" : "Foto e informações adicionais"}
+          </summary>
+          <label>
+            Enviar imagem
+            <input
+              type="file"
+              disabled={locked.includes("imagem")}
+              accept="image/png,image/jpeg,image/webp"
+              onChange={async (e) =>
+                set({ ...d, imagem: await fileData(e.target.files![0]) })
+              }
+            />
+          </label>
+          {d.imagem && <Thumb p={d} />}
+          <Fields
+            locked={locked}
+            schema={schema(
+              Object.keys(fields).filter(
+                (k) =>
+                  !primary.includes(k) &&
+                  !(marketing && ["afiliado", "conta"].includes(k)) &&
+                  !(k === "imagem" && d.imagem?.startsWith("data:")),
+              ),
+            )}
+            d={d}
+            set={set}
           />
-        </label>
-        {d.imagem && <Thumb p={d} />}
-        <Fields
-          locked={locked}
-          schema={schema(
-            Object.keys(fields).filter(
-              (k) =>
-                !primary.includes(k) &&
-                !(marketing && ["afiliado", "conta"].includes(k)) &&
-                !(k === "imagem" && d.imagem?.startsWith("data:")),
-            ),
-          )}
-          d={d}
-          set={set}
-        />
-      </details>
-      {p?.id && (
+        </details>
+      )}
+      {!quick && p?.id && (
         <small>Alterar o cadastro exige revisar o texto e a arte.</small>
       )}
-      <button className="primary" onClick={save}>
-        {marketing ? "Confirmar informações" : "Salvar oferta"}
-      </button>
+      {(!quick || d.original) && (
+        <button className="primary" onClick={save}>
+          {quick
+            ? "Atualizar preço anterior"
+            : marketing
+              ? p?.id
+                ? "Salvar informações"
+                : "Gerar marketing"
+              : "Salvar oferta"}
+        </button>
+      )}
     </div>
   );
 }
-export function ProductSummary({ p }: any) {
+export function ProductSummary({ p, compact }: any) {
   return (
     <div className="summary">
       <Thumb p={p} />
       <div>
         <small>
           {p.marketplace}
-          {p.categoria && " · " + p.categoria}
+          {!compact && p.categoria && " · " + p.categoria}
         </small>
         <h3>{p.nome}</h3>
         <div className="row">
@@ -200,18 +216,20 @@ export function ProductSummary({ p }: any) {
           {!!p.desconto && <em>−{p.desconto}%</em>}
         </div>
         <small>
-          {p.nota != null && "★ " + p.nota + " · "}
+          {!compact && p.nota != null && "★ " + p.nota + " · "}
           {p.vendas_api != null &&
             "API " + p.vendas_api + " vendas (período não confirmado) · "}
           {p.acumuladas != null && p.acumuladas + " acumuladas · "}
           {p.vendas_publicas && "Loja " + p.vendas_publicas + " · "}
           {p.vendas != null && "Cadastro " + p.vendas + " vendas · "}
-          {p.disponibilidade}
+          {!compact && p.disponibilidade}
         </small>
-        <small>
-          {p.origem} {p.sync && " · Shopee " + date(p.sync)}
-          {p.manualAt && " · Manual " + date(p.manualAt)}
-        </small>
+        {!compact && (
+          <small>
+            {p.origem} {p.sync && " · Shopee " + date(p.sync)}
+            {p.manualAt && " · Manual " + date(p.manualAt)}
+          </small>
+        )}
       </div>
     </div>
   );

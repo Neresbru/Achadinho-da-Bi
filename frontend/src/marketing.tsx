@@ -1,4 +1,4 @@
-import { MarketingPreview } from "./history";
+import { MarketingPreview, usePhoto, PhotoDownload } from "./history";
 import { SyncProduct } from "./catalog";
 import React, { useState, useRef, useEffect } from "react";
 import { Fields, channels, date, money, fileData } from "./ui";
@@ -124,7 +124,7 @@ function Art({ p, mut, s }: any) {
   }
   return (
     <details>
-      <summary>Personalizar publicidade</summary>
+      <summary>Personalizar imagem</summary>
       <p>
         Nome, preço e desconto vêm do cadastro. Edite o produto para alterar
         esses dados.
@@ -188,6 +188,7 @@ import { MessageCircle, Camera, Send } from "lucide-react";
 
 export function Studio(props: any) {
   const { manual, s, id, pick, filter, call, mut } = props;
+  const [auto, startAuto] = useState(false);
   const [url, set] = useState(""),
     [preview, show] = useState<any>(null),
     [q, search] = useState(""),
@@ -208,6 +209,8 @@ export function Studio(props: any) {
     return (
       <MarketingEditor
         key={p.id + ":" + p.revision}
+        auto={auto}
+        started={() => startAuto(false)}
         {...props}
         p={p}
         back={back}
@@ -226,6 +229,7 @@ export function Studio(props: any) {
             <>
               {preview.nome && preview.preco ? (
                 <ProductSummary
+                  compact
                   p={{ ...preview, desconto: preview.desconto_informado }}
                 />
               ) : (
@@ -253,7 +257,15 @@ export function Studio(props: any) {
               </details>
             </>
           ) : (
-            <ProductForm {...props} p={preview} marketing onDone={open} />
+            <ProductForm
+              {...props}
+              p={preview}
+              marketing
+              onDone={(id: string) => {
+                startAuto(true);
+                open(id);
+              }}
+            />
           )}
         </section>
       );
@@ -272,8 +284,22 @@ export function Studio(props: any) {
           className="primary"
           onClick={async () => {
             const result = await call("lookup", { url });
-            if (result.id) open(result.id);
-            else show(result);
+            if (result.id) {
+              const saved = s.products.find((x: any) => x.id === result.id);
+              if (
+                saved?.marketplace === "Shopee" &&
+                saved.externo &&
+                s.space === "real" &&
+                s.providers.Shopee
+              ) {
+                try {
+                  await mut("syncProduct", { id: result.id });
+                } catch (e: any) {
+                  props.tell(e.message);
+                }
+              }
+              open(result.id);
+            } else show(result);
           }}
         >
           Buscar produto
@@ -349,13 +375,11 @@ function AffiliateLinkManager({ s, p, mut, call, tell }: any) {
           s.providers.Shopee?.status === "Conectada" && (
             <button
               onClick={async () => {
-                const link = await call("shortlink", {
+                await mut("shortlink", {
                   id: p.id,
                   revision: p.revision,
+                  attach: true,
                 });
-                set((current) =>
-                  current.afiliado ? current : { ...current, afiliado: link },
-                );
               }}
             >
               Gerar link Shopee
@@ -412,7 +436,7 @@ function SocialNetworkSelector({ channel, select }: any) {
 }
 function MarketingEditor(props: any) {
   const { s, p, call, mut, tell, back, manual } = props;
-  const draft = p.rascunho,
+  const draft = p.rascunho?.revision === p.revision ? p.rascunho : null,
     demo = s.space === "demo",
     ai = s.providers.OpenAI?.status === "Ativa" && !demo;
   const [channel, setChannel] = useState(
@@ -423,8 +447,16 @@ function MarketingEditor(props: any) {
     [origin, source] = useState(draft?.origin || "Manual");
   const [tone, setTone] = useState("Achadinhos"),
     [local, force] = useState(false),
-    [verified, check] = useState(false),
-    [reviewed, review] = useState(false);
+    [ack, setAck] = useState(false),
+    [art, setArt] = useState(!!draft?.useArt && !!p.arte),
+    [feedback, report] = useState(""),
+    [fallback, alternate] = useState(false);
+  const src = art ? p.arte : p.imagem;
+  const file = usePhoto(demo ? "" : src);
+  const review = (_: boolean) => {
+    report("");
+    alternate(false);
+  };
   const [working, work] = useState(false);
   const text = options[index] || "";
   const base = {
@@ -463,27 +495,142 @@ function MarketingEditor(props: any) {
     }
   }
 
-  const blocked = p.bloqueio && p.bloqueio !== "Verifique o preço novamente";
+  useEffect(() => {
+    if (
+      !demo &&
+      p.marketplace === "Shopee" &&
+      !p.afiliado &&
+      p.externo &&
+      s.providers.Shopee?.status === "Conectada"
+    ) {
+      mut("shortlink", { id: p.id, revision: p.revision, attach: true }).catch(
+        (error: any) => {
+          tell(error.message);
+          if (props.auto) {
+            props.started();
+            void generate();
+          }
+        },
+      );
+      return;
+    }
+    if (props.auto) {
+      props.started();
+      void generate();
+    }
+  }, []);
+  const unknown = p.disponibilidade === "Não informada";
+  const pending = [
+    p.bloqueio === "Oferta expirada" && p.bloqueio,
+    p.disponibilidade === "Indisponível" && "Produto indisponível.",
+    !p.confirmado && "Confira o link de afiliado acima.",
+    !p.imagem && !demo && "Inclua a foto em Editar informações.",
+    !text.trim() && "Escolha uma mensagem.",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  async function deliver(mode: string) {
+    if (working) return;
+    work(true);
+    report("");
+    alternate(false);
+    try {
+      const result = await call("prepare", {
+        ...base,
+        text,
+        origin,
+        previous: p.versao,
+        reviewed: true,
+        verified: true,
+        acknowledge: ack,
+        useArt: art,
+      });
+      const payload = { id: p.id, version: result.version };
+      if (demo) {
+        await mut("state");
+        report("Demonstração aprovada. Envio externo bloqueado.");
+        return;
+      }
+      const message = result.message;
+      if (mode === "share") {
+        const data = { files: file ? [file] : [], text: message };
+        try {
+          if (!file || !navigator.canShare?.(data) || !navigator.share)
+            throw Error();
+          await navigator.share(data);
+        } catch (e: any) {
+          alternate(true);
+          report(
+            e.name === "AbortError"
+              ? "Publicidade aprovada. Compartilhamento cancelado."
+              : "Publicidade aprovada. Copie o texto e salve a imagem ou tente compartilhar novamente.",
+          );
+          await mut("state");
+          return;
+        }
+        await mut("shared", payload);
+        report(
+          "Compartilhamento registrado. Confirme a divulgação no histórico após publicar.",
+        );
+      } else {
+        try {
+          await navigator.clipboard.writeText(message);
+        } catch {
+          alternate(true);
+          report("Publicidade aprovada. Toque em Copiar texto para concluir.");
+          await mut("state");
+          return;
+        }
+        await mut("copied", payload);
+        report("Publicidade aprovada e copiada.");
+      }
+    } catch (e: any) {
+      report(e.message || "Não foi possível concluir a ação.");
+    } finally {
+      work(false);
+    }
+  }
+  async function retry(share = false) {
+    if (Date.now() / 1000 >= p.expira || p.bloqueio) {
+      report("A oferta precisa ser revalidada.");
+      alternate(false);
+      return;
+    }
+    const data = { text: p.mensagem, files: file ? [file] : [] };
+    if (share) await navigator.share(data);
+    else await navigator.clipboard.writeText(p.mensagem);
+    await mut(share ? "shared" : "copied", { id: p.id, version: p.pronto });
+    alternate(false);
+    report(share ? "Compartilhamento registrado." : "Publicidade copiada.");
+  }
   return (
     <>
       <section>
         <button className="back" onClick={back}>
           ← {manual ? "Outro link" : "Fila de aprovadas"}
         </button>
-        <ProductSummary p={p} />
-        <SyncProduct {...props} />
-        {p.url && s.space === "real" && (
-          <a href={p.url} target="_blank" rel="noreferrer">
-            Conferir preço original e estoque na loja
-          </a>
-        )}
-        {p.desatualizado && (
-          <p className="warn">
-            Produto alterado. Gere um novo texto e revise a imagem.
-          </p>
+        <ProductSummary compact p={p} />
+        {!p.original && (
+          <ProductForm
+            {...props}
+            quick
+            marketing
+            onDone={() => review(false)}
+          />
         )}
         <details>
           <summary>Editar informações</summary>
+          <SyncProduct {...props} />
+          {p.url && s.space === "real" && (
+            <a href={p.url} target="_blank" rel="noreferrer">
+              Conferir preço original e estoque na loja
+            </a>
+          )}
+          {p.desatualizado && (
+            <p className="warn">
+              Produto alterado. Gere um novo texto e revise a imagem.
+            </p>
+          )}
           <ProductForm {...props} marketing onDone={() => review(false)} />
         </details>
         <AffiliateLinkManager {...props} />
@@ -557,7 +704,7 @@ function MarketingEditor(props: any) {
                 ))}
               </div>
             )}
-            <MarketingPreview p={p} text={text} />
+            <MarketingPreview p={p} text={text} image={src} />
             <details>
               <summary>Editar texto • {origin}</summary>{" "}
               <label>
@@ -582,70 +729,100 @@ function MarketingEditor(props: any) {
               }}
             />
             {p.arte && (
-              <img className="preview" alt="Arte salva" src={p.arte} />
+              <label>
+                <input
+                  type="checkbox"
+                  checked={art}
+                  onChange={(e) => {
+                    setArt(e.target.checked);
+                    review(false);
+                  }}
+                />
+                Usar arte salva em vez da foto original
+              </label>
             )}
-            {blocked ? (
-              <p className="warn">{p.bloqueio}. Confira os dados acima.</p>
-            ) : (
-              <>
-                {p.bloqueio && (
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={verified}
-                      onChange={(e) => check(e.target.checked)}
-                    />
-                    Conferi o preço de {money(p.preco)} e o estoque agora
-                  </label>
-                )}
+            <details>
+              <summary>Outras ações</summary>
+              <div className="row">
+                <button onClick={() => mut("draft", { ...base, text, origin })}>
+                  Salvar rascunho
+                </button>
+                <button
+                  className="reject"
+                  onClick={async () => {
+                    const note = prompt("Motivo opcional");
+                    if (note !== null) {
+                      await mut("rejectAd", {
+                        ...base,
+                        text,
+                        version: p.versao,
+                        note,
+                      });
+                      props.go("Histórico de Marketing", "Reprovado", p.id);
+                    }
+                  }}
+                >
+                  Reprovar marketing
+                </button>
+              </div>
+            </details>
+            <div className="delivery">
+              {unknown && (
                 <label>
                   <input
                     type="checkbox"
-                    checked={reviewed}
-                    onChange={(e) => review(e.target.checked)}
+                    checked={ack}
+                    onChange={(e) => setAck(e.target.checked)}
                   />
-                  Revisei o texto, o link e a imagem
+                  Estou ciente de que o estoque não foi informado.
                 </label>
+              )}
+              {pending && <small className="warn">{pending}</small>}
+              {feedback && <small role="status">{feedback}</small>}
+              {fallback && p.pronto && !p.bloqueio && (
+                <>
+                  <div className="row">
+                    <button onClick={() => retry()}>Copiar texto</button>
+                    <PhotoDownload file={file} src={src} />
+                    {file &&
+                      navigator.canShare?.({
+                        files: [file],
+                        text: p.mensagem,
+                      }) && (
+                        <button onClick={() => retry(true)}>
+                          Compartilhar agora
+                        </button>
+                      )}
+                  </div>
+                  <textarea
+                    readOnly
+                    value={p.mensagem}
+                    onFocus={(e) => e.target.select()}
+                  />
+                </>
+              )}
+              <small>
+                Ao aprovar, você confirma o preço e revisa a mensagem.
+              </small>
+              <div>
                 <button
-                  disabled={working || !reviewed || (!!p.bloqueio && !verified)}
                   className="primary"
-                  onClick={async () => {
-                    await mut("prepare", {
-                      ...base,
-                      verified,
-                      reviewed,
-                      text,
-                      origin,
-                      previous: p.versao,
-                    });
-                    props.go("Histórico de Marketing", "Aprovado", p.id);
-                  }}
+                  disabled={working || !!pending || (unknown && !ack)}
+                  onClick={() => deliver("copy")}
                 >
-                  Aprovar marketing
+                  {demo
+                    ? "Aprovar demonstração"
+                    : "Aprovar e copiar publicidade"}
                 </button>
-              </>
-            )}
-            <div className="row">
-              <button onClick={() => mut("draft", { ...base, text, origin })}>
-                Salvar rascunho
-              </button>
-              <button
-                className="reject"
-                onClick={async () => {
-                  const note = prompt("Motivo opcional");
-                  if (note !== null) {
-                    await mut("rejectAd", {
-                      ...base,
-                      text,
-                      version: p.versao,
-                      note,
-                    });
-                    props.go("Histórico de Marketing", "Reprovado", p.id);
-                  }
-                }}
-              >
-                Reprovar marketing
-              </button>
+                {!demo && (
+                  <button
+                    disabled={working || !!pending || (unknown && !ack)}
+                    onClick={() => deliver("share")}
+                  >
+                    Aprovar e compartilhar
+                  </button>
+                )}
+              </div>
             </div>
           </>
         )}

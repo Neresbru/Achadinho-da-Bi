@@ -258,28 +258,13 @@ def operate(h, op, b):
                 ):
                     return dict(id=p["id"])
             result["externo"] = external
-            u = urlsplit(raw)
-            if (
-                u.hostname in affiliate.SHORT
-                or u.path.startswith("/opaanlp/")
-                or u.path == "/an_redir"
-                or re.search(
-                    r"(?:^|&)(?:af_siteid|affiliate_id|utm_source=an_|uls_trackid|mmp_pid)",
-                    u.query,
-                    re.I,
-                )
-            ):
-                result.update(
-                    url="https://shopee.com.br/product/" + "/".join(pair), afiliado=raw
-                )
+            result["url"] = "https://shopee.com.br/product/" + "/".join(pair)
             credentials = h.shopee_credentials()
             if not credentials:
                 raise affiliate.AffiliateError(
                     "Shopee não configurada. Salve o App ID e o Secret em Integrações."
                 )
             data = connectors[market].get_product_details(credentials, pair)
-            if result.get("afiliado") or data.get("afiliado") == raw:
-                data.pop("afiliado", None)
             data.pop("url", None)
             result.update(data)
             import json
@@ -290,6 +275,7 @@ def operate(h, op, b):
                     json.dumps(
                         dict(
                             kind="lookup",
+                            app=credentials[0],
                             url=result["url"],
                             actor=h.user["id"],
                             time=now(),
@@ -315,9 +301,19 @@ def operate(h, op, b):
         credentials = h.shopee_credentials()
         require(credentials, "Configure a Shopee.")
         try:
-            return connectors["Shopee"].generate_affiliate_link(
-                credentials, p["data"]["url"]
+            from .discovery import identity
+
+            key = identity(p["data"])
+            require(key, "Confira o link do produto.")
+            link = connectors["Shopee"].generate_affiliate_link(
+                credentials, "https://shopee.com.br/product/" + key.replace(":", "/")
             )
+            if not b.get("attach"):
+                return link
+            cfg = c.scalar(
+                select(integrations.c.data).where(integrations.c.id == "Shopee")
+            )
+            b = dict(b, afiliado=link, conta=cfg.get("account") or "Shopee Afiliados")
         except affiliate.AffiliateError as error:
             raise ValueError(str(error)) from None
     if op == "manual":
@@ -332,7 +328,7 @@ def operate(h, op, b):
         require(pid)
         h.decide(pid, "Aprovado", "Confirmado no editor")
         return pid
-    if op == "link":
+    if op in ("link", "shortlink"):
         p = h.product(pid)
         require(
             p["revision"] == b["revision"] and p["status"] == "Aprovado",
@@ -348,6 +344,7 @@ def operate(h, op, b):
         d.update(
             afiliado=raw,
             marketing="Pendente",
+            linkOficial=op == "shortlink",
             conta=b["conta"].strip(),
             link=uid(),
             confirmado=True,
@@ -359,8 +356,10 @@ def operate(h, op, b):
             dict(
                 url=raw,
                 conta=d["conta"],
-                status="Confirmado manualmente",
-                origem="Manual",
+                status="Gerado pela integração"
+                if op == "shortlink"
+                else "Confirmado manualmente",
+                origem="Shopee" if op == "shortlink" else "Manual",
             ),
             pid,
             d["link"],
@@ -406,11 +405,20 @@ def operate(h, op, b):
         )
         c.execute(delete(sessions).where(sessions.c.user == pid))
         return
-    if op == "copied":
+    if op in ("copied", "shared"):
         require(
             not h.demo
             and h.product(pid)["data"].get("pronto") == b.get("version")
             and b.get("version")
+        )
+        h.log(
+            "marketing_contents",
+            dict(
+                versao=b["version"],
+                estado="Cópia" if op == "copied" else "Compartilhamento",
+                canal=h.product(pid)["data"].get("rascunho", {}).get("channel"),
+            ),
+            pid,
         )
         return
     raise ValueError("Ação desconhecida.")

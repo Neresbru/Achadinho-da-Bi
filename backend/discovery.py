@@ -58,6 +58,22 @@ def stamp(d, raw, at):
     d["apiDiscount"] = raw.get("desconto_informado")
 
 
+def official(h, d, raw):
+    if raw.get("afiliado") and d.get("afiliado") == raw["afiliado"]:
+        from .db import integrations, select
+
+        cfg = (
+            h.c.scalar(select(integrations.c.data).where(integrations.c.id == "Shopee"))
+            or {}
+        )
+        d.update(
+            linkOficial=True,
+            confirmado=True,
+            conta=cfg.get("account") or "Shopee Afiliados",
+            validacao=now(),
+        )
+
+
 def manual_meta(h, d, old, receipt):
     if old:
         for k in (
@@ -98,6 +114,9 @@ def manual_meta(h, d, old, receipt):
         raw = r["data"]
         require(d["url"] == r["url"], "Link alterado. Consulte novamente.")
         stamp(d, raw, r["time"])
+        credentials = h.shopee_credentials()
+        if credentials and r.get("app") == credentials[0]:
+            official(h, d, raw)
         for k in d["apiFields"]:
             require(
                 str(d[k]) == str(raw[k]),
@@ -157,7 +176,8 @@ def synchronize(h, p, raw, rule=None):
         d["externo"] = raw["externo"]
     if not d.get("afiliado") and raw.get("afiliado") and raw["afiliado"] != d["url"]:
         d["afiliado"] = raw["afiliado"]
-        d["confirmado"] = False
+        official(h, d, raw)
+        d.pop("cienciaEstoque", None)
     if d.get("original") and (
         Decimal(d["preco"]) != Decimal(old["preco"])
         or (
@@ -199,7 +219,14 @@ def synchronize(h, p, raw, rule=None):
             else "Pendente",
             statusAt=now(),
         )
-        for k in ("pronto", "rascunho", "versao", "arte"):
+        for k in (
+            "pronto",
+            "rascunho",
+            "versao",
+            "arte",
+            "cienciaEstoque",
+            "imagemAprovada",
+        ):
             d.pop(k, None)
     if old.get("nome") == d["nome"] or p["name"].startswith("shopee:"):
         keys["name"] = p["name"]

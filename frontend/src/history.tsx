@@ -35,8 +35,61 @@ export function MarketingPreview({ p, text, full, image }: any) {
   );
 }
 
+export function usePhoto(src: string) {
+  const [loaded, setFile] = useState<File>();
+  useEffect(() => {
+    setFile(undefined);
+    if (!src) return;
+    let active = true;
+    fetch(src, {
+      referrerPolicy: "no-referrer",
+      credentials: src.startsWith("/") ? "same-origin" : "omit",
+    })
+      .then((r) => {
+        if (!r.ok) throw Error();
+        return r.blob();
+      })
+      .then((b) => {
+        if (
+          active &&
+          b.size < 10000000 &&
+          /^image\/(png|jpeg|webp)$/.test(b.type)
+        )
+          setFile(
+            new File([b], "oferta." + b.type.split("/")[1], { type: b.type }),
+          );
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [src]);
+  return loaded;
+}
+export function PhotoDownload({ file, src }: any) {
+  if (!src) return null;
+  return file ? (
+    <button
+      onClick={() => {
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(file);
+        a.download = file.name;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+      }}
+    >
+      Baixar imagem
+    </button>
+  ) : (
+    <a href={src} target="_blank" rel="noreferrer">
+      Abrir foto para salvar
+    </a>
+  );
+}
+
 function Distribution({ p, call, mut, tell, s }: any) {
-  const [file, setFile] = useState<File>(),
+  const src = p.imagemAprovada || p.imagem,
+    file = usePhoto(src),
     [campaign, choose] = useState(""),
     [ready, setReady] = useState(false);
   const payload = { id: p.id, version: p.pronto, revision: p.revision };
@@ -55,25 +108,6 @@ function Distribution({ p, call, mut, tell, s }: any) {
     const poll = setInterval(() => {
       if (!document.hidden) validate();
     }, 60000);
-    fetch(p.imagem, {
-      referrerPolicy: "no-referrer",
-      credentials: p.imagem.startsWith("/") ? "same-origin" : "omit",
-    })
-      .then((r) => {
-        if (!r.ok) throw Error();
-        return r.blob();
-      })
-      .then((b) => {
-        if (
-          active &&
-          b.size < 10000000 &&
-          /^image\/(png|jpeg|webp)$/.test(b.type)
-        )
-          setFile(
-            new File([b], "oferta." + b.type.split("/")[1], { type: b.type }),
-          );
-      })
-      .catch(() => {});
     return () => {
       active = false;
       window.removeEventListener("focus", validate);
@@ -121,6 +155,10 @@ function Distribution({ p, call, mut, tell, s }: any) {
             onClick={async () => {
               try {
                 await navigator.share(share);
+                await mut("shared", payload);
+                tell(
+                  "Compartilhamento registrado. Confirme a divulgação somente após publicar.",
+                );
               } catch (e: any) {
                 if (e.name !== "AbortError")
                   tell(
@@ -137,23 +175,7 @@ function Distribution({ p, call, mut, tell, s }: any) {
             salve a foto.
           </small>
         )}
-        {file ? (
-          <button
-            onClick={() => {
-              const a = document.createElement("a");
-              a.href = URL.createObjectURL(file);
-              a.download = file.name;
-              a.click();
-              setTimeout(() => URL.revokeObjectURL(a.href), 30000);
-            }}
-          >
-            Baixar imagem
-          </button>
-        ) : (
-          <a href={p.imagem} target="_blank" rel="noreferrer">
-            Abrir foto para salvar
-          </a>
-        )}
+        <PhotoDownload file={file} src={src} />
       </div>
       {!!s.campaigns.length && (
         <select
@@ -306,6 +328,7 @@ export function MarketingHistory(props: any) {
                         <>
                           <MarketingPreview
                             p={p}
+                            image={p.imagemAprovada}
                             full={p.mensagem || versions[0]?.data.conteudo}
                             text=""
                           />

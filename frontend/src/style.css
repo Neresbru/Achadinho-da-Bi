@@ -1096,3 +1096,35 @@ details,
   background: var(--paper);
   max-width: 90vw;
 }
+
+.delivery {
+  position: sticky;
+  bottom: 0;
+  background: var(--paper);
+  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 6px;
+  padding: 10px 0;
+  z-index: 2;
+}
+.delivery > div {
+  display: flex;
+  gap: 6px;
+}
+.delivery button {
+  flex: 1;
+  white-space: normal;
+  line-height: 1.25;
+}
+.delivery small {
+  margin: 0;
+}
+@media (max-width: 899px) {
+  .delivery {
+    bottom: calc(76px + env(safe-area-inset-bottom));
+  }
+  .delivery button {
+    padding: 10px 6px;
+    font-size: 13px;
+  }
+}

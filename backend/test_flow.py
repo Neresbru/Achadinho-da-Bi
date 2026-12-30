@@ -333,7 +333,7 @@ def test_affiliate_flow(monkeypatch):
     response["data"]["productOfferV2"]["nodes"] = [node]
     monkeypatch.setattr(a, "location", lambda u: raw)
     short = "https://s.shopee.com.br/abc?x=1"
-    assert call("lookup", url=short)["afiliado"] == short
+    assert call("lookup", url=short)["afiliado"] == node["offerLink"]
     data = call("lookup", url=raw)
     assert data.pop("notice") and data.pop("afiliado") == node["offerLink"]
     assert (
@@ -625,3 +625,76 @@ def test_pagination_and_rate_limit(monkeypatch):
     result = call("execute", id=rid, summary=True)
     assert not result["externa"] and "Limite da Shopee" in result["errors"][0]
     call("lookup", 400, url="https://shopee.com.br/verify/traffic")
+
+
+def test_direct_delivery(monkeypatch):
+    from . import affiliate
+
+    rates.clear()
+    call("login", name="admin", password="senha-teste-123")
+    call("integration", name="Shopee", action="Salvar", appId="998", secret="test")
+    node = dict(
+        shopId=444,
+        itemId=789,
+        productName="Patinete de teste",
+        priceMin="14.90",
+        priceMax="80.00",
+        priceDiscountRate=25,
+        imageUrl="https://example.org/test.png",
+    )
+
+    def response(cred, q):
+        assert "third" not in q
+        if "generateShortLink" in q:
+            assert "https://shopee.com.br/product/444/789" in q
+            return {"generateShortLink": {"shortLink": "https://s.shopee.com.br/owned"}}
+        return {"productOfferV2": {"nodes": [node]}}
+
+    monkeypatch.setattr(affiliate, "graphql", response)
+    d = call("lookup", url="https://shopee.com.br/opaanlp/444/789?affiliate_id=third")
+    assert (
+        d["url"] == "https://shopee.com.br/product/444/789"
+        and d["afiliado"].endswith("owned")
+        and "original" not in d
+    )
+    d.pop("notice")
+    receipt = d.pop("receipt")
+    pid = call("manual", receipt=receipt, data=d)
+
+    def state():
+        return next(x for x in call("state")["products"] if x["id"] == pid)
+
+    assert state()["confirmado"] and state()["linkOficial"]
+    for channel in ("WhatsApp", "Telegram", "Instagram Feed"):
+        opts = call("generate", id=pid, channel=channel, tone="Objetivo")
+        assert len(set(opts)) == 3 and all(
+            "14,90" in x and "80,00" not in x for x in opts
+        )
+    b = dict(
+        id=pid, channel=channel, text=opts[0], revision=1, verified=True, reviewed=True
+    )
+    call("prepare", 400, **b)
+    r = call("prepare", acknowledge=True, **b)
+    assert (
+        r["message"].count(d["afiliado"]) == 1
+        and "sujeitos a alteração" in r["message"]
+    )
+    for action in ("copied", "shared"):
+        call(action, id=pid, version=r["version"])
+    assert (
+        state()["disponibilidade"] == "Não informada"
+        and state()["cienciaEstoque"]
+        and not state()["divulgado"]
+    )
+    assert {"Cópia", "Compartilhamento", "Aprovado"} <= {
+        x["data"]["estado"]
+        for x in call("state")["marketing_contents"]
+        if x["product"] == pid
+    }
+    for changes in (
+        dict(disponibilidade="Indisponível"),
+        dict(validade="2020-01-01T10:00"),
+    ):
+        call("manual", id=pid, revision=state()["revision"], data=dict(d, **changes))
+        b["revision"] = state()["revision"]
+        call("prepare", 400, acknowledge=True, **b)

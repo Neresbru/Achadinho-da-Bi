@@ -236,8 +236,8 @@ function App() {
       go("Home");
       return;
     }
-    store(await call("state"));
-    if (!["login", "prepare", "copied", "state"].includes(op))
+    store(op === "state" ? result : await call("state"));
+    if (!["login", "prepare", "copied", "shared", "state"].includes(op))
       tell(op === "publish" ? "Publicação registrada." : "Alterações salvas.");
     return result;
   }

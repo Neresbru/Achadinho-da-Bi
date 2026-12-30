@@ -224,7 +224,18 @@ def details(credentials, pair):
     for n in nodes:
         if (str(n.get("shopId")), str(n["itemId"])) != pair:
             continue
-        return normalize(n)
+        product = normalize(n)
+        if not product.get("afiliado") or product["afiliado"] == product["url"]:
+            product.pop("afiliado", None)
+            try:
+                link = short_link(credentials, product["url"])
+                if link != product["url"]:
+                    product["afiliado"] = link
+            except AffiliateError:
+                product["notice"] = (
+                    "Link oficial indisponível. Confira a integração ou informe seu link."
+                )
+        return product
     raise AffiliateError(
         "Nenhuma oferta elegível para este produto. Confira o link ou preencha manualmente."
     )

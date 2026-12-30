@@ -109,6 +109,8 @@ class Hub:
                 "Preserve a identidade do produto sincronizado.",
             )
         discovery.manual_meta(self, d, old, receipt)
+        if source == "Automática":
+            discovery.official(self, d, raw)
         d["marketing"] = "Pendente"
         d["statusAt"] = now()
         if d.get("original"):
@@ -116,13 +118,14 @@ class Hub:
         d.update(
             origem=old.get("origem", source),
             favorito=old.get("favorito", False),
-            confirmado=False,
+            confirmado=bool(d.get("linkOficial")),
         )
         if old and all(
             old[k] == d[k] for k in ("conta", "afiliado", "externo", "url", "nome")
         ):
             d.update(
                 confirmado=old["confirmado"],
+                linkOficial=old.get("linkOficial", False),
                 validacao=old.get("validacao"),
                 link=old.get("link"),
             )
@@ -162,7 +165,11 @@ class Hub:
                     url=d["afiliado"],
                     conta=d["conta"],
                     origem=source,
-                    status="Formato validado" if d["afiliado"] else "Ausente",
+                    status="Gerado pela integração"
+                    if d.get("linkOficial")
+                    else "Formato validado"
+                    if d["afiliado"]
+                    else "Ausente",
                 ),
                 id,
                 d["link"],
@@ -375,6 +382,7 @@ class Hub:
             "preferences",
             "editUser",
             "copied",
+            "shared",
         ):
             return operate(self, op, b)
         if op == "task":
@@ -429,6 +437,9 @@ class Hub:
                 b.get("previous") == p["data"].get("versao"),
                 "A versão mudou. Recarregue.",
             )
+            require(
+                not b.get("useArt") or p["data"].get("arte"), "Salve a arte escolhida."
+            )
             if b.get("verified"):
                 self.marketing("verify", b)
             draft = p["data"].get("rascunho") or {}
@@ -436,6 +447,12 @@ class Hub:
                 draft.get("text") != b["text"].strip()
                 or draft.get("channel") != b["channel"]
                 or draft.get("revision") != p["revision"]
+                or (
+                    p["data"].get("pronto")
+                    and p["data"].get("mensagem")
+                    != message(b["text"], p["data"]["afiliado"], self.demo)
+                )
+                or bool(draft.get("useArt")) != bool(b.get("useArt"))
             ):
                 self.marketing("draft", b)
             data = self.product(id)["data"]
@@ -745,13 +762,19 @@ class Hub:
             )
         elif op == "verify":
             require(
-                d["disponibilidade"] == "Disponível",
-                "Atualize a disponibilidade no cadastro.",
+                d["disponibilidade"] != "Indisponível",
+                "Produto indisponível.",
             )
             require(
                 not d["validade"] or timestamp(d["validade"]) > now(),
                 "Edite a validade da oferta expirada.",
             )
+            if d["disponibilidade"] == "Não informada":
+                require(
+                    b.get("acknowledge") is True,
+                    "Confirme ciência do estoque não informado.",
+                )
+                d["cienciaEstoque"] = dict(actor=self.user["id"], time=now())
             d["verificacao"] = datetime.now(zone).isoformat(timespec="seconds")[:19]
         elif op == "copylink":
             require(not self.demo and d["confirmado"], "Link não confirmado.")
@@ -850,6 +873,7 @@ class Hub:
                     channel=channel,
                     revision=rev,
                     origin=b.get("origin", "Manual"),
+                    useArt=bool(b.get("useArt")),
                 )
                 d["versao"] = self.log("marketing_versions", d["rascunho"], id)
                 d.pop("pronto", None)
@@ -884,13 +908,18 @@ class Hub:
                         responsavel=self.user["id"],
                         mensagem=msg,
                     )
+                    d["imagemAprovada"] = (
+                        d.get("arte") if draft.get("useArt") else d.get("imagem")
+                    )
+                    require(self.demo or d["imagemAprovada"], "Imagem ausente.")
                     self.log(
                         "marketing_contents",
                         dict(
                             estado="Aprovado",
+                            cienciaEstoque=d.get("cienciaEstoque"),
                             versao=d["versao"],
                             conteudo=msg,
-                            imagem=d.get("imagem"),
+                            imagem=d.get("imagemAprovada"),
                             canal=draft["channel"],
                             preco=d["preco"],
                             original=d.get("original"),
@@ -900,6 +929,8 @@ class Hub:
                     )
                 else:
                     require(d.get("pronto") == d["versao"], "Revise o conteúdo.")
+                    if not d.get("imagemAprovada") and d.get("imagem"):
+                        d["imagemAprovada"] = d["imagem"]
                     require(
                         b.get("asset", d.get("arte")) == d.get("arte"),
                         "Arte alterada. Recarregue.",
@@ -933,7 +964,7 @@ class Hub:
                             conteudo=msg,
                             link=d["afiliado"],
                             link_id=d["link"],
-                            imagem=d.get("imagem"),
+                            imagem=d.get("imagemAprovada"),
                             versao=d["versao"],
                             status="Publicado",
                         ),

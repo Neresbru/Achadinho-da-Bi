@@ -170,8 +170,10 @@ def validity(d, hours):
         return "Oferta expirada"
     if not d.get("confirmado"):
         return "Confirme o link de afiliado"
-    if d["disponibilidade"] != "Disponível":
-        return "Confirme a disponibilidade"
+    if d["disponibilidade"] == "Indisponível":
+        return "Produto indisponível"
+    if d["disponibilidade"] == "Não informada" and not d.get("cienciaEstoque"):
+        return "Estoque não informado. Confirme que está ciente."
     if (
         not d["verificacao"]
         or not 0 <= now() - timestamp(d["verificacao"]) < hours * 3600
@@ -247,5 +249,5 @@ def message(text, link, demo=False):
         + text.strip()
         + "\n"
         + link
-        + "\n\nPublicidade • Posso receber comissão pelo link de afiliado."
+        + "\n\nPreço e disponibilidade sujeitos a alteração.\nPublicidade • Posso receber comissão pelo link de afiliado."
     )

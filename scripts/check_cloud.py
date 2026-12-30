@@ -175,7 +175,7 @@ with client:
         saved["externo"] == "123:456"
         and saved["desconto"] == 15
         and saved["afiliado"] == preview["afiliado"]
-        and not saved["confirmado"]
+        and saved["confirmado"] and saved["linkOficial"]
     )
     print("Persistência da oferta Shopee OK")
     post("user", name="operador", password=secret, role="Operador")
